@@ -2,13 +2,14 @@
 the cross-market comparison. Everything is computed with pandas from SQLite."""
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from . import catalogue, db, evidence, history, images, sanity, tags
+from . import catalogue, db, evidence, history, images, memo, sanity, tags
 from .classify import CATEGORIES
 from .currency import last_source
 from .markets import MANUAL_PREFIX, SOURCES, market_label
@@ -27,7 +28,8 @@ SORT_COLUMNS = {
     "value": "display_value",
     "price": "unit_value",
     "change_24h": "change_24h",
-    "change_7w": "change_7w",
+    "change_7d": "change_7d",
+    "change_30d": "change_30d",
     "quantity": "quantity",
     "float": "float_value",
 }
@@ -58,7 +60,20 @@ def container_label(name: str, name_tag: str | None) -> str:
 # Main enriched table
 # ---------------------------------------------------------------------------
 def build_frame(valuator, scope: str = "total", with_changes: bool = True) -> pd.DataFrame:
-    """One row per item with unit price, sticker premium, value, contents and changes."""
+    """One row per item with unit price, sticker premium, value, contents and changes.
+
+    Nearly every view starts from this table (both inventory tabs, their insights, containers,
+    Profit & Loss, the Sell Planner, an item's details), so for a valuation of the stored data it's
+    worked out once per version of the data and settings, and shared: read it, never change it in
+    place (see memo.py)."""
+    if not getattr(valuator, "shared", False):
+        return _build_frame(valuator, scope, with_changes)
+    key = ("frame", scope, bool(with_changes), bool(valuator.cash_only),
+           json.dumps(valuator.prefs, sort_keys=True, default=str))
+    return memo.cached(key, lambda: _build_frame(valuator, scope, with_changes))
+
+
+def _build_frame(valuator, scope: str, with_changes: bool) -> pd.DataFrame:
     all_items = pd.DataFrame(db.query("SELECT * FROM items ORDER BY id"))
     if all_items.empty:
         return all_items
@@ -368,7 +383,7 @@ ITEM_FIELDS = (
     "tradable", "marketable", "custom_price", "custom_price_currency", "purchase_price", "purchase_currency",
     "notes", "unit_price", "market_price", "price_source", "price_basis", "sticker_premium", "sticker_loose_total", "sticker_raw_premium",
     "sticker_cap", "sticker_capped", "sticker_no_base", "sticker_included", "unit_value", "total_value", "display_value",
-    "purchase_value", "profit", "change_24h", "change_7w", "best_market", "best_price", "quote_count",
+    "purchase_value", "profit", "change_24h", "change_7d", "change_30d", "best_market", "best_price", "quote_count",
     "quotes", "payout_unit", "payout_market", "payout_value", "stickers", "created_at", "updated_at",
     "market_unit_value", "market_total_value", "sell_market", "sell_quotes",
     "value_basis", "sales", "set_aside", "sticker_inside", "bulk_plan", "bulk_units", "bulk_limited",
@@ -551,9 +566,9 @@ def market_comparison(valuator, scope: str = "total") -> dict[str, Any]:
             "best_price": _py(best_price.get(name)),
             "spread_pct": _py(spread.get(name)),
             "steam_saving": _py(steam_saving.get(name)),
-            # Listings left out as unrealistic (sanity.py): shown as "ignored", not as "not listed".
-            "ignored": {a["market"]: {"price": a["price"], "reason": a["reason"], "reference": a["reference"],
-                                      "url": a.get("url")}
+            # Prices left out (unrealistic listings - sanity.py - or out of date): shown as "ignored",
+            # not as "not listed".
+            "ignored": {a["market"]: {k: a.get(k) for k in ("price", "reason", "reference", "factor", "days", "url")}
                         for a in valuator.set_aside.get(name, []) if a["market"] not in prices},
         })
     return {"currency": valuator.base, "markets": markets, "rows": rows, "fx": fx_info}

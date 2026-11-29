@@ -21,6 +21,12 @@ def get_stale(key: str) -> Any | None:
     return json.loads(row["payload"]) if row else None
 
 
+def fetched_time(key: str) -> float | None:
+    """When the cached data was saved (seconds since 1970), or None if there's none."""
+    row = db.query_one("SELECT fetched_at FROM api_cache WHERE cache_key = ?", (key,))
+    return float(row["fetched_at"]) if row else None
+
+
 def set_cached(key: str, payload: Any) -> None:
     db.execute(
         "INSERT INTO api_cache (cache_key, fetched_at, payload) VALUES (?, ?, ?) "

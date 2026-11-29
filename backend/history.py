@@ -23,7 +23,8 @@ log = logging.getLogger(__name__)
 RANGES = {"7d": 7, "30d": 30, "90d": 90, "1y": 365, "all": None}
 CHANGE_WINDOWS = {  # column: (days back, how many extra days of slack are acceptable)
     "change_24h": (1, 2),
-    "change_7w": (49, 10),
+    "change_7d": (7, 3),
+    "change_30d": (30, 7),
 }
 
 
@@ -210,14 +211,37 @@ def _after_fees(rows: list[dict], valuator, screen: bool | int = True) -> pd.Dat
     return hist[hist["value"] > 0]
 
 
+SHARED_DAYS = 90   # the views' windows fit in this: changes 59 days, trends 49, highs and lows 30, the mix chart 90
+
+
+def _history_names() -> frozenset[str]:
+    """Every item the views ask the history of: your items and the Watchlist's."""
+    return memo.cached(("history_names",), lambda: frozenset(r["market_hash_name"] for r in db.query(
+        "SELECT DISTINCT market_hash_name FROM items UNION SELECT market_hash_name FROM watchlist")))
+
+
 def _market_history(names: list[str], since: str | None, valuator, screen: bool = True) -> pd.DataFrame:
     """Every market's saved prices for these items, after fees, gaps filled and unrealistic listings
-    left out - worked out once and reused until the data changes (memo.py). Read-only."""
-    def compute() -> pd.DataFrame:
-        return _after_fees(_snapshot_rows(names, since, valuation=False), valuator, screen)
+    left out - worked out once and reused until the data changes (memo.py). Read-only.
+
+    The views ask for different items over different windows (the 24-hour, 7-day and 30-day changes for
+    each tab, the Sell Planner's trends, the 30-day highs and lows, the mix chart): rather than
+    checking each day's prices again for each of them, the last SHARED_DAYS days are worked out once
+    for all your items and the Watchlist's, and each takes its part."""
+    def compute(wanted=names, start=since) -> pd.DataFrame:
+        return _after_fees(_snapshot_rows(wanted, start, valuation=False), valuator, screen)
 
     if not getattr(valuator, "shared", False):
         return compute()
+    shared_since = _days_ago(SHARED_DAYS)
+    if screen is True and since is not None and since >= shared_since and len(names) > 1:
+        everything = _history_names()
+        if everything.issuperset(names):
+            hist = memo.cached(("market_history", "shared", shared_since, valuator.signature()),
+                               lambda: compute(sorted(everything), shared_since))
+            if hist.empty:
+                return hist
+            return hist[hist["market_hash_name"].isin(names) & (hist["date"] >= since)]
     return memo.cached(("market_history", frozenset(names), since, screen, valuator.signature()), compute)
 
 
@@ -233,21 +257,22 @@ def best_after_fees(names: list[str], valuator, since: str | None = None, screen
     return hist.groupby(["market_hash_name", "date"], as_index=False)["value"].max()
 
 
-def price_changes(names: list[str], valuator) -> pd.DataFrame:
-    """24-hour and 7-week change (%) of each item's best selling price after fees."""
+def price_changes(names: list[str], valuator, windows: dict[str, tuple[int, int]] | None = None) -> pd.DataFrame:
+    """24-hour, 7-day and 30-day change (%) of each item's best selling price after fees (or ``windows``)."""
+    windows = windows or CHANGE_WINDOWS
     result = pd.DataFrame({"market_hash_name": list(names)})
-    for col in CHANGE_WINDOWS:
+    for col in windows:
         result[col] = float("nan")
     if not names:
         return result
 
-    oldest = _days_ago(max(d + s for d, s in CHANGE_WINDOWS.values()))
+    oldest = _days_ago(max(d + s for d, s in windows.values()))
     hist = best_after_fees(names, valuator, oldest)
     if hist.empty:
         return result
 
     current = result["market_hash_name"].map(valuator.best_net)
-    for col, (days, slack) in CHANGE_WINDOWS.items():
+    for col, (days, slack) in windows.items():
         ref = result["market_hash_name"].map(_reference_values(hist, "market_hash_name", days, slack))
         result[col] = (current - ref) / ref * 100
     return result
@@ -266,6 +291,43 @@ def chained_change(points: list[tuple[float | None, int | None]]) -> float | Non
     return (growth - 1) * 100 if used else None
 
 
+def market_values_ago(names: list[str], valuator, days: int, slack: int, column: str = "value") -> dict[str, dict[str, float]]:
+    """Per item and market: that market's price ``days`` ago (or up to ``slack`` days before),
+    after fees ("value") or as listed ("gross", base currency) - for comparing a market with itself."""
+    if not names:
+        return {}
+    hist = _market_history(sorted(set(names)), _days_ago(days + slack), valuator)
+    if hist.empty:
+        return {}
+    window = hist[hist["date"] <= _days_ago(days)]
+    out: dict[str, dict[str, float]] = {}
+    latest = window.sort_values("date").groupby(["market_hash_name", "market"])[column].last()   # the latest in the window
+    for (name, market), value in latest.items():
+        out.setdefault(name, {})[market] = float(value)
+    return out
+
+
+def market_extremes(names: list[str], valuator, days: int) -> dict[str, dict[str, dict[str, float]]]:
+    """Per item and market, over the ``days`` days before today: that market's highest and lowest
+    price after fees (``high``/``low``) and as listed (``high_listed``/``low_listed``, base
+    currency), and on how many days it had one. Each market on its own, so a market that comes and
+    goes can't make a high or low that isn't there (unrealistic listings are left out, as everywhere)."""
+    if not names:
+        return {}
+    hist = _market_history(sorted(set(names)), _days_ago(days), valuator)
+    hist = hist[hist["date"] < today()] if not hist.empty else hist
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    if hist.empty:
+        return out
+    summary = hist.groupby(["market_hash_name", "market"]).agg(   # (one pass, not a loop over every pair)
+        high=("value", "max"), low=("value", "min"), high_listed=("gross", "max"), low_listed=("gross", "min"),
+        days=("date", "nunique"))
+    for (name, market), high, low, high_listed, low_listed, days in summary.itertuples(name=None):
+        out.setdefault(name, {})[market] = {"high": float(high), "low": float(low), "high_listed": float(high_listed),
+                                            "low_listed": float(low_listed), "days": int(days)}
+    return out
+
+
 def _value_column(cash_only: bool) -> str:
     """The saved daily total to use: with "Cash-out markets only", the cash-out figure (estimated
     for days saved before it was kept, see ``fill_cash_values``)."""
@@ -273,21 +335,24 @@ def _value_column(cash_only: bool) -> str:
 
 
 def portfolio_changes(scope: str, current_total: float, fx: FxConverter, base: str,
-                      current_count: int | None = None, cash_only: bool = False) -> dict[str, float | None]:
-    """How the portfolio's value moved over each window, from the saved daily totals to the value
-    now. Steps where items were added or removed are left out (see ``chained_change``)."""
+                      current_count: int | None = None, cash_only: bool = False,
+                      windows: dict[str, tuple[int, int]] | None = None) -> dict[str, float | None]:
+    """How the portfolio's value moved over each window (default CHANGE_WINDOWS), from the saved
+    daily totals to the value now. Steps where items were added or removed are left out (see
+    ``chained_change``)."""
+    windows = windows or CHANGE_WINDOWS
     rows = db.query(
         f"SELECT snapshot_date AS date, {_value_column(cash_only)}, item_count, currency FROM portfolio_snapshots "
         "WHERE scope = ? AND snapshot_date >= ? AND snapshot_date < ? ORDER BY snapshot_date",
-        (scope, _days_ago(max(d + s for d, s in CHANGE_WINDOWS.values())), today()),
+        (scope, _days_ago(max(d + s for d, s in windows.values())), today()),
     )
-    out: dict[str, float | None] = {col: None for col in CHANGE_WINDOWS}
+    out: dict[str, float | None] = {col: None for col in windows}
     if not rows:
         return out
     hist = pd.DataFrame(rows)
     hist["value"] = _to_base(hist, "total_value", fx, base)
     hist = hist.dropna(subset=["value"])
-    for col, (days, slack) in CHANGE_WINDOWS.items():
+    for col, (days, slack) in windows.items():
         target, earliest = _days_ago(days), _days_ago(days + slack)
         window = hist[(hist["date"] <= target) & (hist["date"] >= earliest)]
         if window.empty:
@@ -332,16 +397,19 @@ def portfolio_history(scope: str, range_key: str, fx: FxConverter, base: str, ca
     }
 
 
-def item_history(market_hash_name: str, range_key: str, valuator) -> dict[str, Any]:
+def item_history(market_hash_name: str, range_key: str, valuator, side: str = "sell") -> dict[str, Any]:
     """What you'd have received each day on each market after its fees, plus the best of them
     (the "valuation" line) and which market that was each day. Markets that don't count under
     the "Values from" switch are still listed (``counted: false``) but aren't in the best line.
-    Plain copies only: stickers aren't part of market price history."""
+    ``side="buy"`` (the Watchlist): each market's cheapest listing instead, every market counted,
+    and the cheapest of them. Plain copies only: stickers aren't part of market price history."""
     base = valuator.base
+    buying = side == "buy"
     hist = _market_history([market_hash_name], _cutoff(range_key), valuator)
     if hist.empty:
-        return {"labels": [], "series": [], "best_markets": [], "currency": base, "cash_only": valuator.cash_only}
-    wide = hist.pivot_table(index="date", columns="market", values="value", aggfunc="last")
+        return {"labels": [], "series": [], "best_markets": [], "currency": base, "cash_only": valuator.cash_only,
+                "side": side}
+    wide = hist.pivot_table(index="date", columns="market", values="gross" if buying else "value", aggfunc="last")
     wide.index = pd.to_datetime(wide.index)
     saved = wide.index
     wide = wide.asfreq("D")
@@ -349,23 +417,28 @@ def item_history(market_hash_name: str, range_key: str, valuator) -> dict[str, A
     # checked are already filled in, and days it had stopped listing the item stay empty.)
     bridged = ~wide.index.isin(saved)
     wide[bridged] = wide.ffill(limit=7)[bridged]
-    counted = [c for c in wide.columns if valuator.counts(c)]
-    best = wide[counted].max(axis=1, skipna=True) if counted else pd.Series(float("nan"), index=wide.index)
-    leader = [row.idxmax() if counted and row.notna().any() else None for _, row in wide[counted].iterrows()] \
-        if counted else [None] * len(wide)
+    counted = list(wide.columns) if buying else [c for c in wide.columns if valuator.counts(c)]
+    if buying:
+        best = wide[counted].min(axis=1, skipna=True) if counted else pd.Series(float("nan"), index=wide.index)
+        leader = [row.idxmin() if counted and row.notna().any() else None for _, row in wide[counted].iterrows()] \
+            if counted else [None] * len(wide)
+    else:
+        best = wide[counted].max(axis=1, skipna=True) if counted else pd.Series(float("nan"), index=wide.index)
+        leader = [row.idxmax() if counted and row.notna().any() else None for _, row in wide[counted].iterrows()] \
+            if counted else [None] * len(wide)
     wide.insert(0, "valuation", best)
     series = [
         {
             "market": col,
-            "label": "Best after fees" if col == "valuation" else market_label(col),
+            "label": ("Cheapest" if buying else "Best after fees") if col == "valuation" else market_label(col),
             "values": [round(v, 4) if pd.notna(v) else None for v in wide[col]],
-            "counted": col == "valuation" or valuator.counts(col),
+            "counted": buying or col == "valuation" or valuator.counts(col),
             "wallet": col != "valuation" and not valuator.cash_out(col),
         }
         for col in ["valuation"] + sorted(c for c in wide.columns if c != "valuation")
     ]
     return {"labels": [d.strftime("%Y-%m-%d") for d in wide.index], "series": series,
-            "best_markets": leader, "currency": base, "cash_only": valuator.cash_only}
+            "best_markets": leader, "currency": base, "cash_only": valuator.cash_only, "side": side}
 
 
 def fill_cash_values(valuator=None) -> int:

@@ -14,10 +14,12 @@ import { initMotion, setBadge } from './motion.js';
 import { PlannerView } from './planner.js';
 import { PnlView } from './pnl.js';
 import { onUndone, undoLast } from './undo.js';
+import { initWatchButtons } from './watch-button.js';
+import { WatchlistView } from './watchlist.js';
 import { initWheel } from './wheel.js';
 import { cashOnly, deltaHtml, esc, money, number, relTime, state, store, toast } from './util.js';
 
-const TAB_ORDER = ['public', 'total', 'containers', 'markets', 'planner', 'pnl'];
+const TAB_ORDER = ['public', 'total', 'containers', 'markets', 'planner', 'pnl', 'watchlist'];
 
 const app = {
   views: {},
@@ -41,13 +43,24 @@ const app = {
     this.views.markets = new MarketsView(document.getElementById('panel-markets'), this);
     this.views.planner = new PlannerView(document.getElementById('panel-planner'));
     this.views.pnl = new PnlView(document.getElementById('panel-pnl'), this);
+    this.views.watchlist = new WatchlistView(document.getElementById('panel-watchlist'), this);
     this.bindTopbar();
     // Every control with a keyboard shortcut shows its key (windows close with Esc).
     document.querySelectorAll('.btn-close').forEach((button) => { button.dataset.shortcut = 'Esc'; });
     markKeys(document);
     this.bindTabs();
     this.bindShortcuts();
-    initAlerts({ openItem: (name) => dialogs.openItemByName(name) });
+    initWatchButtons({
+      changed: () => {
+        WatchlistView.setCount((state.status.watchlist_names || []).length);
+        if (this.views.watchlist.loaded) this.views.watchlist.reload();
+      },
+      open: (name) => { this.activateTab('watchlist'); this.views.watchlist.showByName(name); },
+    });
+    initAlerts({
+      openItem: (name) => dialogs.openItemByName(name),
+      openWatched: (name) => { this.activateTab('watchlist'); this.views.watchlist.showByName(name); },
+    });
     onUndone(async () => {
       await containers.reopenIfOpen();   // what you're looking at first, then everything else
       await this.refreshAll();
@@ -93,6 +106,7 @@ const app = {
     setBadge(document.getElementById('tab-containers-alert'), s.pending_changes || 0,
       s.pending_changes ? `${s.pending_changes} change${s.pending_changes === 1 ? '' : 's'} from Steam to review` : '');
     updateBell(s.alerts_unseen || 0);
+    WatchlistView.setCount((s.watchlist_names || []).length);
     this.renderBasis();
   },
 
@@ -205,6 +219,7 @@ const app = {
       if (name === 'markets' && !this.views.markets.loaded) loading = this.views.markets.reload();
       if (name === 'planner' && !this.views.planner.loaded) loading = this.views.planner.reload();
       if (name === 'pnl' && !this.views.pnl.loaded) loading = this.views.pnl.reload();
+      if (name === 'watchlist' && !this.views.watchlist.loaded) loading = this.views.watchlist.reload();
       // Charts drawn while hidden have no size - redraw on show.
       const view = this.views[name];
       if (view && view.chart) view.chart.resize();
@@ -328,8 +343,9 @@ const app = {
         total ? `<span>money you could withdraw · Steam Wallet sales left out${total.cash_out_missing ? ` · ${number(total.cash_out_missing)} Steam-only` : ''}</span>` : '',
         'Like Total portfolio, but each item is sold on the best market whose money you can withdraw. Steam pays into your Steam Wallet, and some markets (such as BUFF163) only pay out to certain accounts, so those are left out here. Switch "Values from" to "Cash-out markets only" to see everything this way.'));
     }
-    tiles.push(tile('7-week change', total ? deltaHtml(total.change_7w) : '…',
-      '<span>total portfolio vs. 49 days ago</span>'));
+    tiles.push(tile('30-day change', total ? deltaHtml(total.change_30d) : '…',
+      total ? `<span>total portfolio vs. 30 days ago${total.change_7d !== null && total.change_7d !== undefined
+        ? ` · ${deltaHtml(total.change_7d)} in 7 days` : ''}</span>` : ''));
     tiles.push(tile('Items tracked', total ? number(total.item_count) : '…',
       total ? `<span>${number(total.unique_items)} unique${total.unpriced_items ? ` · ${number(total.unpriced_items)} unpriced` : ''}</span>` : ''));
     tiles.push(tile('In containers', total ? money(total.value_in_containers, cur) : '…',
@@ -352,6 +368,7 @@ const app = {
     if (this.views.markets.loaded) work.push(this.views.markets.reload());
     if (this.views.planner.loaded) work.push(this.views.planner.reload());
     if (this.views.pnl.loaded) work.push(this.views.pnl.reload());
+    if (this.views.watchlist.loaded) work.push(this.views.watchlist.reload());
     await Promise.all(work);
   },
 
@@ -366,7 +383,9 @@ const app = {
         const { job } = await api('/jobs/current');
         if (job && job.status === 'running') {
           this.watchJob(job);
-          toast(`${job.label} is already running - its progress is shown at the top. You can cancel it there.`, 'info', 9000);
+          toast(job.background
+            ? 'The daily update is already running in the background - its progress is shown at the top. Your figures reload when it finishes.'
+            : `${job.label} is already running - its progress is shown at the top. You can cancel it there.`, 'info', 9000);
           return;
         }
       } catch { /* fall through */ }
@@ -397,6 +416,8 @@ const app = {
       progress.classList.add('indeterminate');
       bar.style.width = '';
     }
+    // The scheduled update runs as a program of its own: the dashboard can show it, not cancel it.
+    document.getElementById('job-cancel').hidden = Boolean(job.background);
     document.getElementById('sync-form').querySelector('button').disabled = true;
     document.getElementById('refresh-btn').disabled = true;
     updateStickyOffsets();
@@ -404,6 +425,7 @@ const app = {
 
   watchJob(job) {
     this.showJob(job);
+    const watching = job.id;
     clearInterval(this.pollTimer);
     this.pollTimer = setInterval(async () => {
       let current;
@@ -412,22 +434,29 @@ const app = {
       } catch {
         return; // server briefly unavailable - keep polling
       }
-      if (!current) return;
-      if (current.status === 'running') {
-        this.showJob(current);
+      if (current && current.status === 'running') {
+        if (current.id === watching) this.showJob(current);
+        else this.watchJob(current);           // another one took over: follow that
         return;
       }
       clearInterval(this.pollTimer);
       this.pollTimer = null;
-      this.finishJob(current);
+      // Ended without saying how (the background update was stopped partway): just tidy up.
+      this.finishJob(current && current.id === watching ? current : null);
     }, 1500);
   },
 
   async finishJob(job) {
     document.getElementById('job-banner').hidden = true;
+    document.getElementById('job-cancel').hidden = false;
     updateStickyOffsets();
     document.getElementById('sync-form').querySelector('button').disabled = false;
     document.getElementById('refresh-btn').disabled = false;
+    // CSFloat's catch-up passes are routine (a few a day): the figures just update, without messages.
+    if (!job || (job.kind === 'catchup' && job.status !== 'error')) {
+      await this.refreshAll();
+      return;
+    }
     if (job.status === 'error') {
       toast(job.error || `${job.label} failed`, 'error', 15000);
     } else if (job.status === 'cancelled') {

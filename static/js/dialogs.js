@@ -6,12 +6,14 @@ import { api } from './api.js';
 import { chartsAvailable, dataTableHtml, renderLineChart, seriesColor } from './charts.js';
 import * as containers from './containers.js';
 import { initDialogs, markClean, protectForm } from './guard.js';
-import { MarketFilter, asideText, bulkText, marketLink, noCashLabel } from './market-filter.js';
-import { steady } from './motion.js';
+import { MarketFilter, asideSummary, asideText, bulkText, marketLink, noCashLabel } from './market-filter.js';
+import { enterIn, steady } from './motion.js';
 import { applySortWithin } from './sortable.js';
 import { doneToast } from './undo.js';
+import { openBulk } from './bulk.js';
+import { watchAct, watchButtonHtml } from './watch-button.js';
 import {
-  CATEGORY_FILTERS, NOT_COUNTED_WHY, cashOnly, debounce, deltaHtml, esc, floatText, isStorage, longDate, money, number,
+  NOT_COUNTED_WHY, cashOnly, debounce, deltaHtml, esc, floatText, isStorage, longDate, money, number,
   relTime, safeUrl, state, thumbHtml, toast,
 } from './util.js';
 
@@ -40,6 +42,11 @@ const STEAM_EDITABLE = ['float_value', 'paint_seed', 'custom_price', 'custom_pri
 const ALL_FIELDS = ['market_hash_name', 'category', 'exterior', 'quantity', 'name_tag', 'container_id', ...STEAM_EDITABLE];
 
 export function init(appRef) {
+  $('#edit-add-many').addEventListener('click', () => {
+    const where = $('#edit-form').elements.container_id.value;
+    $('#edit-dialog').close();
+    openBulk({ as: 'inventory', containerId: where || null, onDone: () => appRef.refreshAll() });
+  });
   app = appRef;
   initDialogs();
   for (const dialog of document.querySelectorAll('dialog')) {
@@ -349,8 +356,7 @@ function sellingSteps(item, wholeItem) {
       : item.sales ? kv('Recent sales', `${money(item.sales.price)} <span class="muted small">${esc(item.sales.label)} · ${
         item.sales.volume === null || item.sales.volume === undefined ? 'average'
           : `median of ${number(item.sales.volume)} sale${item.sales.volume === 1 ? '' : 's'}`} (${esc(item.sales.period === 'recent' || !item.sales.period ? 'recent' : `last ${item.sales.period}`)})</span>`) : '',
-    item.set_aside.length ? kv('Ignored', `<span class="warn-text small">${number(item.set_aside.length)} unrealistic
-      listing${item.set_aside.length === 1 ? '' : 's'} - see Prices across markets</span>`) : '',
+    item.set_aside.length ? kv('Ignored', `<span class="warn-text small">${esc(asideSummary(item.set_aside))} - see Prices across markets</span>`) : '',
     best.wallet && !cashOnly() ? kv('Best cash option', cash
       ? `${money(cash.net)} each <span class="muted small">on ${esc(cash.label)} (money from ${esc(best.label)} cannot be withdrawn)</span>`
       : '<span class="muted small">none yet - no market you can cash out from has a price</span>') : '',
@@ -413,7 +419,8 @@ function itemBodyHtml(item, purchase = null) {
     item.purchase_value !== null ? kv('Paid', money(item.purchase_value)) : '',
     item.profit !== null && item.purchase_value ? kv('Profit / loss', `${money(item.profit)} ${deltaHtml((item.profit / item.purchase_value) * 100)}`) : '',
     kv('24 hours', deltaHtml(item.change_24h)),
-    kv('7 weeks', deltaHtml(item.change_7w)),
+    kv('7 days', deltaHtml(item.change_7d)),
+    kv('30 days', deltaHtml(item.change_30d)),
   ].join('');
   const f = floatText(item.float_value);
   const details = [
@@ -497,12 +504,15 @@ function renderItemActions(item) {
     <span class="spacer"></span>
     ${inspect ? `<a class="btn" href="${esc(inspect)}">Inspect in game</a>` : ''}
     <a class="btn" href="${esc(market)}" target="_blank" rel="noopener noreferrer">Steam Market ↗</a>
+    ${isStorage(item) ? '' : watchButtonHtml(item.market_hash_name)}
     <button type="button" class="btn" data-act="quote">+ Quote</button>
     ${isStorage(item) && item.container_id === null ? '<button type="button" class="btn" data-act="open">Open container</button>' : ''}
     <button type="button" class="btn btn-primary" data-act="edit">Edit</button>`;
   actions.onclick = async (event) => {
-    const act = event.target.closest('[data-act]')?.dataset.act;
+    const button = event.target.closest('[data-act]');
+    const act = button?.dataset.act;
     try {
+      if (await watchAct(act, item.market_hash_name, button)) return;
       if (act === 'edit') { $('#item-dialog').close(); editItem(item); }
       if (act === 'open') { $('#item-dialog').close(); containers.openContainer(item.id); }
       if (act === 'quote') addQuote(item.market_hash_name);
@@ -571,7 +581,7 @@ async function loadItemQuotes(item) {
             : `<div class="sub">sells ~${number(q.capacity)} / 30 days</div>`;
         // Priced another way (recent sales) while its listing was ignored: say so in the same row.
         const ignored = aside.has(q.market)
-          ? `<div class="sub warn-text">listing ignored: ${esc(asideText(aside.get(q.market), cur))}</div>` : '';
+          ? `<div class="sub warn-text">${aside.get(q.market).reason === 'old' ? 'out of date' : 'listing ignored'}: ${esc(asideText(aside.get(q.market), cur))}</div>` : '';
         return `<tr data-i="${i}"${out ? ' class="not-counted"' : ''}><td class="num" data-v="${i + 1}">${rank}</td><td data-v="${esc(q.label)}">${name}${best}${ignored}${outNote}</td>
           <td class="num strong" data-v="${q.net}">${money(q.net, cur)}${q.wallet ? `<div class="sub">${esc(noCashLabel(q.market))}</div>` : ''}</td>
           <td class="num" data-v="${q.net * qty}">${money(q.net * qty, cur)}</td>
@@ -586,7 +596,9 @@ async function loadItemQuotes(item) {
           <td colspan="7" class="muted small" data-v="">${esc(m.status)}</td></tr>`);
       const ignoredRows = asideOnly.filter((a) => filter.includes(a.market)).map((a, j) => `<tr data-i="${shown.length + absent.length + j}" class="dim">
           <td class="num" data-v=""></td><td data-v="${esc(a.label)}">${marketLink(a.label, a.url)}</td>
-          <td colspan="7" class="small warn-text" data-v="">Ignored: ${esc(asideText(a, cur))}, so it isn't a realistic price to sell at</td></tr>`);
+          <td colspan="7" class="small warn-text" data-v="">${a.reason === 'old'
+            ? `Out of date: ${esc(asideText(a, cur))}`
+            : `Ignored: ${esc(asideText(a, cur))}, so it isn't a realistic price to sell at`}</td></tr>`);
       const basis = whole
         ? `${item.price_source === 'custom' ? 'your custom price' : 'the value from CSFloat comparables'}, sold on each market`
         : `each market's cheapest listing of this skin (Steam: what it sold for on average)${premium ? ', plus the sticker value counted for this item' : ''}`;
@@ -791,6 +803,7 @@ export async function editItem(item, defaults = {}) {
 
   const isContainer = (item?.category || defaults.category) === 'container';
   $('#edit-title').textContent = item ? `Edit ${item.name}` : isContainer ? 'Add container' : 'Add item';
+  $('#edit-add-many').hidden = Boolean(item) || isContainer;
   $('#edit-steam-note').hidden = !isSteam;
   form.querySelectorAll('.manual-only').forEach((el) => { el.hidden = Boolean(isSteam); });
   // A container that already holds items can't itself be stored (one level deep only).
@@ -907,8 +920,227 @@ function collectFees() {
   return overrides;
 }
 
+// ---- "Watch everything you own for a fall": the least an item must be worth, on a slider of round
+// amounts up to your dearest item (a plain slider would make £5 or £20 nearly impossible to pick),
+// with a box for an exact amount and "every item".
+const MIN_STEPS = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000,
+  500000, 1000000];
+let fallValues = [];               // what one of each item you own brings in, dearest first
+let minSteps = MIN_STEPS.slice(0, 9);
+
+function stepsUpTo(top) {
+  const reach = MIN_STEPS.findIndex((step) => step >= top);
+  return MIN_STEPS.slice(0, reach === -1 ? MIN_STEPS.length : Math.max(reach + 1, 4));
+}
+
+function fallAllCount() {
+  const el = $('#settings-form').elements;
+  const every = el.fall_all_every.checked;
+  const least = every ? 0 : Math.max(0, Number(el.fall_all_min.value) || 0);
+  const total = fallValues.length;
+  const n = fallValues.filter((v) => v >= least).length;
+  $('#fall-all-count').textContent = !total ? 'Once your items have prices, those worth at least this are watched.'
+    : every ? `All ${number(total)} of your items with a price are watched.`
+      : `That's ${number(n)} of your ${number(total)} items (one of each, after fees, as the Price column). Cheaper ones aren't
+        watched unless you choose them in their details.`;
+}
+
+function sliderFromBox() {
+  const value = Number($('#settings-form').elements.fall_all_min.value) || 0;
+  let at = 0;
+  minSteps.forEach((step, i) => { if (step <= value) at = i; });
+  $('#fall-all-slider').value = String(at);
+}
+
+function boxFromSlider() {
+  $('#settings-form').elements.fall_all_min.value = String(minSteps[Number($('#fall-all-slider').value)]);
+}
+
+function showFallAllMin(animate) {
+  const el = $('#settings-form').elements;
+  const block = $('#fall-all-min');
+  const hidden = block.hidden;
+  block.hidden = !el.fall_all_on.checked;
+  if (!block.hidden && hidden && animate) enterIn(block);
+  el.fall_all_min.disabled = el.fall_all_every.checked;
+  $('#fall-all-slider').disabled = el.fall_all_every.checked;
+  el.fall_all_pct.disabled = !el.fall_all_on.checked;
+  fallAllCount();
+}
+
+async function loadFallValues() {
+  try {
+    fallValues = (await api('/falls/values')).values || [];
+  } catch {
+    fallValues = [];
+  }
+  minSteps = stepsUpTo(fallValues[0] || 100);
+  $('#fall-all-slider').max = String(minSteps.length - 1);
+  sliderFromBox();
+  fallAllCount();
+}
+
+// ---- Updating while the app is closed: the Windows scheduled task, switched on and off here.
+let autoState = null;
+
+function autoUpdateText(s) {
+  if (!s.on) {
+    return "Off: prices update only while the app is open. On, they update once a day from this time even when it's "
+      + 'closed, and its notifications say so.';
+  }
+  if (!s.here) return `On, but for another copy of the app${s.runs ? ` (${s.runs})` : ''}. Switch it off and on again to use this one.`;
+  return `On: every day from ${s.time} (or soon after you sign in), trying again each hour if the markets can't be reached. `
+    + 'Its notifications say it\'s on, and that you can turn it off here.';
+}
+
+async function renderAutoUpdate() {
+  const row = $('#autoupdate-row');
+  let s;
+  try {
+    s = await api('/autoupdate', { params: { fresh: 1 } });
+  } catch {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = !s.supported;
+  if (!s.supported) return;
+  autoState = s;
+  $('#autoupdate-on').checked = s.on;
+  $('#autoupdate-time').value = s.time || '12:00';
+  $('#autoupdate-state').textContent = autoUpdateText(s);
+}
+
+async function switchAutoUpdate(body) {
+  const on = $('#autoupdate-on');
+  const at = $('#autoupdate-time');
+  on.disabled = true;
+  at.disabled = true;
+  $('#autoupdate-state').textContent = body.on === undefined ? 'Saving the time…'
+    : body.on ? 'Setting it up with Windows…' : 'Switching it off…';
+  try {
+    const s = await api('/autoupdate', { method: 'PUT', body });
+    autoState = s;
+    on.checked = s.on;
+    at.value = s.time || at.value;
+    $('#autoupdate-state').textContent = autoUpdateText(s);
+    steady($('#autoupdate-state'));
+    if (body.on === true) toast(`Updating while the app is closed: on, every day from ${s.time}.`, 'ok');
+    else if (body.on === false) toast('Updating while the app is closed: off. Prices update while the app is open.', 'ok');
+    else toast(`The daily update now starts at ${body.time}.`, 'ok');
+  } catch (error) {
+    on.checked = Boolean(autoState?.on);
+    $('#autoupdate-state').textContent = autoUpdateText(autoState || { on: false });
+    toast(error.message, 'error', 9000);
+  } finally {
+    on.disabled = false;
+    at.disabled = false;
+  }
+}
+
+/** Put a backup back from a file you picked: asked first, in the box under the buttons. */
+function askRestoreFile(file) {
+  const box = $('#restore-file-ask');
+  if (!box || !file) return;
+  if (!/\.zip$/i.test(file.name)) {
+    toast('Choose a backup this app saved: a .zip file named like cs2_tracker-2026-11-29.zip.', 'warn', 8000);
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = `<span>Put your data back from <strong>${esc(file.name)}</strong>? Everything in the app is replaced by
+      what's in that backup (your data as it is now is saved first, so you can switch back). Only use backups you made
+      yourself.</span>
+    <span class="confirm-actions"><button type="button" class="btn btn-small btn-primary" data-restore-file-yes>Restore</button>
+      <button type="button" class="btn btn-small" data-restore-file-no>Cancel</button></span>`;
+  enterIn(box);
+  box.querySelector('[data-restore-file-yes]').focus();
+  box.querySelector('[data-restore-file-no]').addEventListener('click', () => { box.hidden = true; });
+  box.querySelector('[data-restore-file-yes]').addEventListener('click', async (event) => {
+    event.target.disabled = true;
+    event.target.textContent = 'Restoring…';
+    const upload = new FormData();
+    upload.append('backup', file, file.name);
+    try {
+      await api('/backups/restore-file', { method: 'POST', body: upload });
+      toast('Your data is back as it was in that backup. Reloading…', 'ok', 4000);
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (error) {
+      event.target.disabled = false;
+      event.target.textContent = 'Restore';
+      toast(error.message, 'error', 9000);
+    }
+  });
+}
+
 function setupSettingsForm() {
   const form = $('#settings-form');
+  form.elements.fall_all_on.addEventListener('change', () => showFallAllMin(true));
+  form.elements.fall_all_every.addEventListener('change', () => showFallAllMin(false));
+  form.elements.fall_all_min.addEventListener('input', () => { sliderFromBox(); fallAllCount(); });
+  $('#fall-all-slider').addEventListener('input', () => { boxFromSlider(); fallAllCount(); });
+  $('#autoupdate-on').addEventListener('change', (event) => switchAutoUpdate({
+    on: event.target.checked, time: $('#autoupdate-time').value || '12:00' }));
+  $('#autoupdate-time').addEventListener('change', (event) => {
+    if (!event.target.value || event.target.value === autoState?.time) return;
+    switchAutoUpdate(autoState?.on ? { on: true, time: event.target.value } : { time: event.target.value });
+  });
+  $('#settings-data').addEventListener('change', (event) => {
+    if (event.target.id !== 'restore-file-input') return;
+    const file = event.target.files[0];
+    event.target.value = '';
+    askRestoreFile(file);
+  });
+  // Your data: back up now, restore from a file, and restore a backup in the list - asked on the
+  // same line first (Restore / Cancel), then the page reloads.
+  $('#settings-data').addEventListener('click', async (event) => {
+    const now = event.target.closest('[data-backup-now]');
+    const pick = event.target.closest('[data-restore-file]');
+    const ask = event.target.closest('[data-restore]');
+    const yes = event.target.closest('[data-restore-yes]');
+    const no = event.target.closest('[data-restore-no]');
+    if (pick) {
+      $('#restore-file-input').click();
+    } else if (now) {
+      now.disabled = true;
+      now.textContent = 'Backing up…';
+      try {
+        const result = await api('/backups', { method: 'POST' });
+        state.status.backups = result.backups;
+        renderYourData(result.backups);
+        enterIn(document.querySelector(`#settings-data li[data-backup="${CSS.escape(result.made)}"]`));
+        toast('Backed up: a copy of all your data is in the list now, ready to download.', 'ok');
+      } catch (error) {
+        now.disabled = false;
+        now.textContent = 'Back up now';
+        toast(error.message, 'error', 9000);
+      }
+    } else if (ask) {
+      const row = ask.closest('li');
+      const b = (state.status.backups?.available || []).find((x) => x.id === ask.dataset.restore);
+      if (!row || !b) return;
+      row.dataset.was = row.innerHTML;
+      row.classList.add('confirming');
+      row.innerHTML = `<span>Put your data back as it was ${b.before_restore ? 'just before your last restore' : `on ${esc(dayLabel(b.date))}`}?
+          Anything changed since is replaced (your data as it is now is saved first).</span>
+        <span class="confirm-actions"><button type="button" class="btn btn-small btn-primary" data-restore-yes="${esc(b.id)}">Restore</button>
+          <button type="button" class="btn btn-small" data-restore-no>Cancel</button></span>`;
+      row.querySelector('[data-restore-yes]').focus();
+    } else if (no) {
+      const row = no.closest('li');
+      row.innerHTML = row.dataset.was;
+      row.classList.remove('confirming');
+      row.querySelector('[data-restore]')?.focus();
+    } else if (yes) {
+      yes.disabled = true;
+      try {
+        await api('/backups/restore', { method: 'POST', body: { id: yes.dataset.restoreYes } });
+        toast('Your data is back as it was then. Reloading…', 'ok', 4000);
+        setTimeout(() => window.location.reload(), 1200);
+      } catch (error) {
+        yes.disabled = false;
+        toast(error.message, 'error', 9000);
+      }
+    }
+  });
   $('#fees-reset').addEventListener('click', () => {
     $('#settings-fees').dataset.reset = '1';
     toast('Fees will be reset to the defaults when you save.', 'info');
@@ -926,17 +1158,93 @@ function setupSettingsForm() {
       selling_fees: collectFees(form),
       steam_id: el.steam_id.value.trim(),
       enabled_markets: [...form.querySelectorAll('input[name="market"]:checked')].map((i) => i.value),
+      per_item_order: el.per_item_order.value,
+      catch_up_passes: Number(el.catch_up_passes.value),
+      stale_days: Number(el.stale_days.value),
+      notifications: {
+        started: el.notify_started.checked, done: el.notify_done.checked, weekly: el.notify_weekly.checked,
+        alerts: el.notify_alerts.checked, weekly_day: Number(el.weekly_day.value), quiet: el.quiet.checked,
+        quiet_from: el.quiet_from.value || '23:00', quiet_to: el.quiet_to.value || '08:00',
+      },
+      fall_all: {
+        on: el.fall_all_on.checked, pct: Number(el.fall_all_pct.value),
+        min: el.fall_all_every.checked ? null : Math.max(0, Number(el.fall_all_min.value) || 0),
+      },
     };
+    if (el.backups_keep) payload.backups_keep = Number(el.backups_keep.value);
     try {
       const result = await api('/settings', { method: 'PUT', body: payload });
       $('#settings-dialog').close();
-      toast(result.job ? 'Settings saved - fetching prices for the newly enabled markets' : 'Settings saved', 'ok');
+      const falls = result.fall_all?.on ? ` - watching ${number(result.fall_all.count)} of your items for a fall` : '';
+      toast(result.job ? `Settings saved - fetching prices for the newly enabled markets${falls}` : `Settings saved${falls}`, 'ok');
       if (result.job) app.watchJob(result.job);
       await app.refreshAll();
     } catch (error) {
       showError($('#settings-error'), error.message);
     }
   });
+}
+
+/** Where the daily copies of your data are kept, and the newest one. */
+const dayLabel = (iso) => {
+  if (iso === new Date().toLocaleDateString('en-CA')) return 'today';
+  const day = new Date(`${iso}T12:00:00`);
+  return Number.isNaN(day.getTime()) ? iso : day.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+};
+
+/** When a backup is from: "Sat 28 Nov", or "Sun 29 Nov, 15:30" for one made with Back up now. */
+function backupWhen(b) {
+  if (b.before_restore) return `Your data just before your last restore (${esc(dayLabel(b.date))})`;
+  return b.manual ? `${esc(dayLabel(b.date))}, ${esc(b.made_at.slice(11, 16))} <span class="badge">made by you</span>` : esc(dayLabel(b.date));
+}
+
+/** One backup in the list: when it's from, its size, Download, and Restore (asks first, on the same line). */
+function backupRowHtml(b) {
+  const size = b.size < 1e6 ? `${Math.max(1, Math.round(b.size / 1e3))} KB` : `${(b.size / 1e6).toFixed(1)} MB`;
+  return `<li data-backup="${esc(b.id)}"><span>${backupWhen(b)} <span class="muted small">${size}</span></span>
+    <span class="backup-actions"><a class="btn btn-small" href="/api/backups/${encodeURIComponent(b.id)}/download" download
+      title="Save this backup somewhere else (or take it to another PC)">Download</a>
+      <button type="button" class="btn btn-small" data-restore="${esc(b.id)}">Restore…</button></span></li>`;
+}
+
+/** "Your data": the backups (making one, downloading one, putting one back), and the daily history
+ * as spreadsheets. Not in the demo, which keeps no backups. */
+function yourDataHtml(backups) {
+  const list = backups.available || [];
+  return `<div class="pref-list">
+      <label class="pref-row">
+        <span class="pref-text">Daily backups to keep
+          <span class="pref-sub">a copy of everything (items, storage units, history, Profit &amp; Loss) is saved with each daily
+            update, in <code>${esc(backups.folder)}</code></span></span>
+        <select class="input pref-control" name="backups_keep">
+          ${[7, 14, 30].map((n) => `<option value="${n}"${n === backups.keep ? ' selected' : ''}>The last ${n}</option>`).join('')}</select></label>
+    </div>
+    <div class="download-row">
+      <button type="button" class="btn btn-small" data-backup-now title="Save a copy of all your data now">Back up now</button>
+      <button type="button" class="btn btn-small" data-restore-file title="Put back a backup you downloaded (say on another PC)">Restore from a file…</button>
+      <input type="file" id="restore-file-input" accept=".zip,application/zip" hidden>
+    </div>
+    <div class="restore-ask" id="restore-file-ask" hidden></div>
+    ${list.length ? `<ul class="backup-list">${list.map(backupRowHtml).join('')}</ul>`
+    : '<p class="muted small">No backups yet: the first is made with the next daily update, or press Back up now.</p>'}
+    <p class="hint">Restoring one puts everything back as it was then. Your data as it is just before is saved first, so you
+      can switch back.</p>
+    <p class="backups-info">Every day's figures as spreadsheets (CSV, for Excel):</p>
+    <div class="download-row"><a class="btn btn-small" href="/api/history/prices.csv" download>Daily prices</a>
+      <a class="btn btn-small" href="/api/history/sales.csv" download>Daily sales</a>
+      <a class="btn btn-small" href="/api/history/totals.csv" download>Daily totals</a></div>
+    <p class="muted small">Daily prices: each market's price for each item, in its own currency and yours, with how many it
+      had listed (or had sold, as that market counts them). Daily sales: what each item recently sold for and how many.
+      Daily totals: your inventory's value each day, as the charts show it.</p>`;
+}
+
+function renderYourData(backups) {
+  const field = $('#settings-data-field');
+  const chosen = $('#settings-data select[name="backups_keep"]')?.value;   // (a choice not saved yet stays)
+  field.hidden = !backups || Boolean(backups.demo);
+  $('#settings-data').innerHTML = field.hidden ? '' : yourDataHtml(backups);
+  const keep = $('#settings-data select[name="backups_keep"]');
+  if (keep && chosen && field.dataset.open === '1') keep.value = chosen;
 }
 
 export function openSettings() {
@@ -951,10 +1259,39 @@ export function openSettings() {
   form.elements.sticker_premium_cap.value = +(settings.sticker_premium_cap * 100).toFixed(1);
   form.elements.steam_id.value = settings.steam_id || '';
   form.elements.sticker_evidence.checked = settings.sticker_evidence !== false;
+  form.elements.per_item_order.value = settings.per_item_order || 'oldest';
+  form.elements.catch_up_passes.value = String(settings.catch_up_passes ?? 4);
+  form.elements.stale_days.value = String(settings.stale_days ?? 3);
+  const notes = settings.notifications || {};
+  form.elements.notify_started.checked = notes.started !== false;
+  form.elements.notify_done.checked = notes.done !== false;
+  form.elements.notify_weekly.checked = notes.weekly !== false;
+  form.elements.notify_alerts.checked = notes.alerts !== false;
+  form.elements.weekly_day.value = String(notes.weekly_day ?? 6);
+  form.elements.quiet.checked = Boolean(notes.quiet);
+  form.elements.quiet_from.value = notes.quiet_from || '23:00';
+  form.elements.quiet_to.value = notes.quiet_to || '08:00';
+  const fall = settings.fall_all || { on: false, min: 100, pct: 15 };
+  form.elements.fall_all_on.checked = Boolean(fall.on);
+  form.elements.fall_all_pct.value = String(fall.pct || 15);
+  form.elements.fall_all_every.checked = fall.min === null;
+  form.elements.fall_all_min.value = String(fall.min ?? 100);
+  $('#fall-all-sym').textContent = settings.base_currency;
+  showFallAllMin(false);
+  loadFallValues();
+  renderAutoUpdate();
   const marketState = (m) => {
     if (!m.available) return `<span class="small missing-text">${esc(m.reason)}</span>`;
-    if (m.quotes) return `<span class="small ok-text">${number(m.quotes)} prices · updated ${esc(relTime(m.last_fetched))}</span>`;
-    if (m.last_attempt) return `<span class="small warn-text">no prices yet · last tried ${esc(relTime(m.last_attempt))}</span>`;
+    // A market asked one item at a time (CSFloat) may have answered only some of them lately.
+    const resting = m.resting_until ? ` · asked the app to slow down, so it's left alone until ${m.resting_until}`
+      // A price file someone else publishes (CSGOTrader's, for Steam) that hasn't changed for days.
+      : m.published_days >= 3 ? ` · but its price file hasn't changed for ${m.published_days} days, so these count as out of date` : '';
+    const partly = !m.bulk && m.quotes && m.recent_quotes < m.quotes;
+    if (m.quotes && partly) {
+      return `<span class="small warn-text">${number(m.quotes)} prices · ${number(m.recent_quotes)} updated in the last day, the oldest ${esc(relTime(m.oldest_fetched))}${esc(resting)}</span>`;
+    }
+    if (m.quotes) return `<span class="small ${resting ? 'warn-text' : 'ok-text'}">${number(m.quotes)} prices · updated ${esc(relTime(m.last_fetched))}${esc(resting)}</span>`;
+    if (m.last_attempt) return `<span class="small warn-text">no prices yet · last tried ${esc(relTime(m.last_attempt))}${esc(resting)}</span>`;
     return '<span class="small missing-text">no prices yet - press Refresh prices</span>';
   };
   $('#settings-markets').innerHTML = markets.map((m) => `
@@ -979,6 +1316,9 @@ export function openSettings() {
       <li><span class="missing-text">BUFF163</span> - can only be read while logged in, so it is never automated.
         Add BUFF prices with <em>+ Manual quote</em> instead.</li>
     </ul>`;
+  $('#settings-data-field').dataset.open = '0';         // (opening Settings shows what's saved)
+  renderYourData(state.status.backups);
+  $('#settings-data-field').dataset.open = '1';
   markClean($('#settings-dialog'));
   $('#settings-dialog').showModal();
 }

@@ -135,10 +135,25 @@ const ASIDE_REASONS = {
 };
 
 /** Why a market's listing was left out, e.g. "its lowest listing (£0.44) is more than twice
- *  what it goes for elsewhere (£0.14, from the other markets and recent sales)". */
+ *  what it goes for elsewhere (£0.14, from the other markets and recent sales)", or "its price
+ *  (£0.44) hasn't been updated for 6 days, so a fresher market's sets the value". */
 export function asideText(aside, currency) {
+  if (aside.reason === 'old') {
+    const age = aside.days === null || aside.days === undefined ? 'for a few days' : `for ${aside.days} day${aside.days === 1 ? '' : 's'}`;
+    return `its price (${money(aside.price, currency)}) hasn't been updated ${age}, so a fresher market's sets the value until it is`;
+  }
   const why = ASIDE_REASONS[aside.reason] ? ASIDE_REASONS[aside.reason](aside.reference, currency, aside.factor) : 'unrealistic';
   return `its lowest listing (${money(aside.price, currency)}) is ${why}`;
+}
+
+/** "2 unrealistic listings, 1 out-of-date price": what was left out of an item's value. */
+export function asideSummary(setAside) {
+  const old = setAside.filter((a) => a.reason === 'old').length;
+  const unrealistic = setAside.length - old;
+  return [
+    unrealistic ? `${unrealistic} unrealistic listing${unrealistic === 1 ? '' : 's'}` : '',
+    old ? `${old} out-of-date price${old === 1 ? '' : 's'}` : '',
+  ].filter(Boolean).join(', ');
 }
 
 /** A market's name, linking to the item's page on that market when there is one. */

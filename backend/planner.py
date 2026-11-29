@@ -56,6 +56,26 @@ def _clean(value: Any) -> Any:
     return None if value is None or (isinstance(value, float) and value != value) else value
 
 
+HIGH_MARGIN = 1.005   # "its highest for 30 days": above every one of those days, not just level with them
+
+
+def _mark_highs(lots: dict[str, dict[str, Any]], valuator) -> None:
+    """Mark each item whose best selling price now is above anything its market paid on the 30 days
+    before today (after fees, that market compared only with itself - see alerts.py), given two
+    weeks of its prices: a good time to sell. Plain copies only (your own value has no history)."""
+    from . import alerts
+
+    plain = {key: lot for key, lot in lots.items() if key.startswith("plain:") and lot["options"]}
+    found = alerts.extremes([lot["name"] for lot in plain.values()], valuator)
+    for lot in plain.values():
+        best = lot["options"][0]
+        net = best["prices"][0][1] if best["prices"] and best["prices"][0] else None
+        span = (found.get(lot["name"]) or {}).get(best["market"])
+        if net and span and span["days"] >= alerts.HIGH_MIN_HISTORY and net > span["high"] * HIGH_MARGIN:
+            lot["high30"] = {"market": best["market"], "label": market_label(best["market"]),
+                             "was": round(span["high"], 6), "days": alerts.HIGH_DAYS}
+
+
 def candidates(valuator) -> dict[str, Any]:
     """Everything the Sell Planner needs to plan in the page (static/js/plan-calc.js), whatever the
     filters, markets, undercut or amount: every row you could sell, with what the item filters look
@@ -78,14 +98,14 @@ def candidates(valuator) -> dict[str, Any]:
     valuator.cash_only = True
     trends_cash = weekly_trends(names, valuator)
     changes_cash = history.price_changes(names, valuator).drop_duplicates("market_hash_name")
-    changes_cash = dict(zip(changes_cash["market_hash_name"], changes_cash["change_7w"]))
+    changes_cash = dict(zip(changes_cash["market_hash_name"], changes_cash["change_30d"]))
     valuator.cash_only = False
 
     def weekly(trend: float | None, change: Any) -> float | None:
-        """The fitted trend, else the 7-week change spread over 7 weeks."""
+        """The fitted trend, else the 30-day change spread over its weeks."""
         change = _clean(change)
         if trend is None and change is not None:
-            return ((1 + change / 100) ** (1 / 7) - 1) * 100
+            return ((1 + change / 100) ** (7 / 30) - 1) * 100
         return trend
 
     seen: dict[str, bool] = {}
@@ -109,7 +129,7 @@ def candidates(valuator) -> dict[str, Any]:
                 seen.setdefault(option["market"], not option["wallet"])
             out["lots"][key] = {
                 "name": name, "icon": images.icon_src(row.icon_url), "options": options,
-                "weekly": weekly(trends.get(name), row.change_7w),
+                "weekly": weekly(trends.get(name), row.change_30d),
                 "weekly_cash": weekly(trends_cash.get(name), None if own_price else changes_cash.get(name)),
             }
         out["rows"].append({
@@ -118,6 +138,7 @@ def candidates(valuator) -> dict[str, Any]:
             "exterior": _clean(row.exterior), "tags": row.tags or {}, "search": row.search_text,
             "is_storage": False, "locked": row.source == "steam" and not row.tradable,
         })
+    _mark_highs(out["lots"], valuator)
     # Markets in the order they're switched on in Settings, then any others (manual quotes) by name.
     enabled = list(valuator.prefs["enabled_markets"])
     order = sorted(seen, key=lambda m: (enabled.index(m) if m in enabled else len(enabled), market_label(m).lower()))

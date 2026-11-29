@@ -9,6 +9,7 @@ import { markClean, protectForm } from './guard.js';
 import { collapseOut, steady } from './motion.js';
 import { applySortWithin } from './sortable.js';
 import { doneToast } from './undo.js';
+import { watchAct, watchButtonHtml } from './watch-button.js';
 import { deltaHtml, esc, longDate, money, number, store, thumbHtml, toast } from './util.js';
 
 const MODES = {
@@ -256,11 +257,13 @@ export class PnlView {
     const body = showInItemWindow(entry.name, dealHtml(entry, history, cur), `
       <button type="button" class="btn btn-danger" data-act="entry-delete">Delete entry</button>
       <span class="spacer"></span>
+      ${watchButtonHtml(entry.market_hash_name, entry.kind === 'out' ? 'Watch to buy back' : 'Watch to buy again')}
       <button type="button" class="btn btn-primary" data-act="entry-edit">Edit entry</button>`);
     applySortWithin(body);
-    const act = (event) => {
+    const act = async (event) => {
       const button = event.target.closest('[data-act]');
-      if (button) this.entryAction(button.dataset.act, entry);
+      if (!button || await watchAct(button.dataset.act, entry.market_hash_name, button)) return;
+      this.entryAction(button.dataset.act, entry);
     };
     body.onclick = act;
     document.getElementById('item-actions').onclick = act;

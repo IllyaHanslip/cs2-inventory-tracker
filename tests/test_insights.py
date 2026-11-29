@@ -88,7 +88,7 @@ def test_notification_summary(client):
 def test_background_update_sends_a_notification(client, monkeypatch):
     from backend import jobs
     sent = []
-    monkeypatch.setattr(notify, "toast", lambda title, lines: sent.append((title, lines)) or True)
+    monkeypatch.setattr(notify, "toast", lambda title, lines, **kind: sent.append((title, lines)) or True)
     monkeypatch.setattr(jobs, "_now", lambda: datetime.now().replace(hour=13, minute=0))   # after 12:00
     add(client, "Recoil Case", 2, 1.0)
     monkeypatch.setattr(refresh, "refresh_prices", lambda job: {"complete": False})
@@ -106,7 +106,7 @@ def test_background_update_sends_a_notification(client, monkeypatch):
 def test_open_app_notifies_when_its_own_update_starts_and_ends(client, monkeypatch):
     from backend import jobs
     sent = []
-    monkeypatch.setattr(notify, "toast", lambda title, lines: sent.append((title, lines)) or True)
+    monkeypatch.setattr(notify, "toast", lambda title, lines, **kind: sent.append((title, lines)) or True)
     add(client, "Recoil Case", 2, 1.0)
     run = jobs.automatic("refresh", lambda job: {"complete": True})
     run(jobs.Job("refresh", "Price refresh"))
@@ -164,3 +164,22 @@ def test_sell_candidates_leave_out_storage_units(client):
     assert [r["id"] for r in data["rows"]] != [] and unit not in [r["id"] for r in data["rows"]]
     stored = data["rows"][0]
     assert stored["in_container"] is True and "Long Holds" in stored["container_name"] and stored["quantity"] == 7
+
+
+def test_the_weekly_summary_says_how_the_week_went(client):
+    add(client, "Recoil Case", 10, 1.1)
+    add(client, "Kilowatt Case", 5, 1.8)
+    history_prices("Recoil Case", [1.0] * 8)                    # a week ago: 1.00 -> now 1.10 (+10 %)
+    history_prices("Kilowatt Case", [2.0] * 8)                  # 2.00 -> 1.80 (-10 %)
+    week_ago = (date.today() - timedelta(days=7)).isoformat()
+    db.execute("INSERT INTO portfolio_snapshots (snapshot_date, scope, total_value, item_count, currency, basis, screened) "
+               "VALUES (?, 'total', ?, 15, 'USD', 'after_fees', 1)", (week_ago, (10 * 1.0 + 5 * 2.0) * CSFLOAT))
+    from backend import portfolio
+    v = Valuator()
+    frame = portfolio.build_frame(v, "total")
+    info = insights.weekly_summary(frame, portfolio.summarize(frame, v, "total"), v)
+    assert info["week_pct"] == pytest.approx((10 * 1.1 + 5 * 1.8) / 20 * 100 - 100)
+    assert info["gainer"]["name"] == "Recoil Case" and info["loser"]["name"] == "Kilowatt Case"
+    title, lines = insights.weekly_text(info)
+    assert title.startswith("Your week: inventory $")
+    assert "Up most: Recoil Case +10%" in lines[0] and "Down most: Kilowatt Case -10%" in lines[0]

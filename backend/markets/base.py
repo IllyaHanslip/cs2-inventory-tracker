@@ -37,6 +37,11 @@ class MarketSource:
     def fetch_bulk(self, names: set[str]) -> dict[str, Quote]:
         raise NotImplementedError
 
+    def published_days(self) -> int | None:
+        """How many days ago the market's own data was last published, when that's known and can
+        differ from when the app fetched it (a price file someone else publishes). None otherwise."""
+        return None
+
     def fetch_one(self, market_hash_name: str) -> Quote | None:
         raise NotImplementedError
 

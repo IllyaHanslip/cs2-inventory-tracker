@@ -208,3 +208,94 @@ def test_comparing_stickers_leaves_a_resting_csfloat_alone(app, monkeypatch):
     with pytest.raises(RateLimitError, match="Compare again after that"):
         comparables.find_comparables(item, None, refresh=True)
     assert len(asked) == 1                                             # while resting, CSFloat isn't asked
+
+
+def test_a_long_wait_isnt_sat_through_by_the_next_request(monkeypatch):
+    import time
+    client, calls = make_client(monkeypatch, [(429, {"X-RateLimit-Reset": "3600"}), (200,)], max_retries=3)
+    with pytest.raises(RateLimitError):
+        client.get("https://example.invalid/listings")
+    started = time.monotonic()
+    with pytest.raises(RateLimitError) as caught:                       # e.g. the weekly item list, next
+        client.get("https://example.invalid/schema")
+    assert time.monotonic() - started < 1 and len(calls) == 1          # not asked, and no hour-long wait
+    assert caught.value.retry_after == pytest.approx(3600, abs=5)
+
+
+def test_the_item_list_gives_up_quickly_while_csfloat_cools_down(app, monkeypatch):
+    import time
+    from backend import catalogue
+    from backend.markets import SOURCES
+
+    client = SOURCES["csfloat"].client
+    monkeypatch.setattr(client, "_cooldown_until", time.monotonic() + 3600)
+    monkeypatch.setattr(client.session, "get", lambda *a, **k: pytest.fail("CSFloat was asked while cooling down"))
+    monkeypatch.setattr(catalogue, "_retry_at", 0.0)
+    started = time.monotonic()
+    meta = catalogue.item_meta(allow_fetch=True)                        # due for its weekly download
+    assert time.monotonic() - started < 1 and "weapons" in meta        # the saved (or empty) list is used
+
+
+def test_csfloat_takes_the_items_it_asked_about_longest_ago_first(app, monkeypatch):
+    """CSFloat answers only part of the list before saying "slow down": every item takes its turn,
+    oldest first, instead of the same ones being refreshed every time."""
+    from datetime import datetime, timedelta, timezone
+
+    from config import Config
+    from backend import currency, db, settings
+    from backend.markets import SOURCES
+
+    names = [f"Test Case {i}" for i in range(6)]
+    monkeypatch.setattr(refresh, "tracked_names", lambda: names)
+    monkeypatch.setattr(currency, "refresh_rates", lambda: None)
+    monkeypatch.setattr(Config, "CSFLOAT_API_KEY", "test-key")
+    settings.set_value("enabled_markets", ["csfloat"])
+    ago = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).replace(microsecond=0).isoformat()  # noqa: E731
+    db.executemany("INSERT INTO price_checks VALUES (?, 'csfloat', ?)",
+                   [(names[0], ago(2)), (names[1], ago(2)), (names[2], ago(3)), (names[3], ago(7))])
+    runs = []
+
+    def fetch_one(name):                          # two prices a run, then "slow down"
+        if len(runs[-1]) == 2:
+            raise RateLimitError("CSFloat is rate-limiting requests from this computer (HTTP 429).")
+        runs[-1].append(name)
+        return Quote(name, 1.0, "USD")
+
+    monkeypatch.setattr(SOURCES["csfloat"], "fetch_one", fetch_one)
+    for _ in range(4):
+        runs.append([])
+        settings.set_value("rest:csfloat", {})     # (as if each run came after the rest)
+        refresh.refresh_prices(FakeJob())
+    assert runs == [[names[4], names[5]],          # never asked: first
+                    [names[3], names[2]],          # then a week ago, three days ago...
+                    [names[0], names[1]],          # ...two days ago
+                    []]                            # every one asked within the last 12 hours: nothing due
+
+
+def test_settings_say_how_fresh_csfloat_prices_are(client):
+    from backend import db
+    from tests.conftest import add_quote
+
+    for name in ("A", "B", "C"):
+        add_quote(name, "csfloat", 1.0)                                  # saved on 1 January...
+    db.execute("UPDATE market_prices SET fetched_at = ? WHERE market_hash_name = 'A'", (db.utcnow_iso(),))  # ...one today
+    refresh._after_run("csfloat", True)
+    csfloat = next(m for m in client.get("/api/status").get_json()["markets"] if m["key"] == "csfloat")
+    assert (csfloat["quotes"], csfloat["recent_quotes"]) == (3, 1)
+    assert csfloat["oldest_fetched"].startswith("2026-01-01")
+    assert csfloat["resting_until"].endswith(("today", "tomorrow"))
+    skinport = next(m for m in client.get("/api/status").get_json()["markets"] if m["key"] == "skinport")
+    assert skinport["resting_until"] is None
+
+
+def test_a_wait_that_always_happens_is_explained_calmly(monkeypatch):
+    from backend import steam_inventory
+
+    client, calls = make_client(monkeypatch, [(429, {"Retry-After": "31"}), (200,)], max_retries=2,
+                                wait_message="Steam asks for a short wait (about {seconds} seconds)…")
+    monkeypatch.setattr(client, "_sleep", lambda seconds: None)
+    messages = []
+    client.listener = messages.append
+    assert client.get("https://example.invalid").status_code == 200
+    assert messages == ["Steam asks for a short wait (about 31 seconds)…"]    # not "slow down", nor "cooling down"
+    assert "short wait" in steam_inventory._inventory_client.wait_message

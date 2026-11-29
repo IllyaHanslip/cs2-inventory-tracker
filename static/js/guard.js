@@ -10,10 +10,11 @@ const dirtyChecks = new Map();   // dialog -> () => boolean
 const cleanStates = new WeakMap();  // dialog -> form snapshot when it was opened
 const DEFAULT_HINT = 'You have unsaved changes - save them, or press Cancel to discard them.';
 
-/** Snapshot of every field in a pop-up (search boxes excluded: they only filter what's shown). */
+/** Snapshot of every field in a pop-up (search boxes excluded: they only filter what's shown; and
+ * fields that apply as soon as they change, or only mirror another, marked data-live). */
 function snapshot(root) {
   return JSON.stringify([...root.querySelectorAll('input, select, textarea')]
-    .filter((el) => el.type !== 'search')
+    .filter((el) => el.type !== 'search' && !el.hasAttribute('data-live'))   // (data-live: applied as you change it)
     .map((el) => (el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.value)));
 }
 

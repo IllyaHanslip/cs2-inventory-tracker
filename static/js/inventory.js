@@ -5,7 +5,7 @@ import { MIX_COLORS, chartsAvailable, dataTableHtml, renderLineChart, renderStac
 import { columnChooser } from './columns.js';
 import * as containers from './containers.js';
 import * as dialogs from './dialogs.js';
-import { MarketFilter, availableMarkets, bestToSell, bulkNote, noCashLabel, sellHtml, walletOnlyHtml } from './market-filter.js';
+import { MarketFilter, asideSummary, availableMarkets, bestToSell, bulkNote, noCashLabel, sellHtml, walletOnlyHtml } from './market-filter.js';
 import { applySort, applySortWithin } from './sortable.js';
 import {
   CATEGORY_FILTERS, cashOnly, debounce, deltaHtml, esc, floatText, groupOf, isStorage, money, number, state, store, thumbHtml,
@@ -14,7 +14,7 @@ import {
 
 /** % change along daily values, leaving out each day the number of items changed: adding 50
  *  capsules isn't a gain. With nothing added or removed it's simply last / first. Same rule as the
- *  server's 24h and 7-week figures (history.chained_change). */
+ *  server's 24h, 7-day and 30-day figures (history.chained_change). */
 export function chainedChange(values, counts = []) {
   let growth = 1;
   let used = false;
@@ -30,12 +30,15 @@ export function chainedChange(values, counts = []) {
   return { pct: used ? (growth - 1) * 100 : null, skipped };
 }
 
+const MOVER_WINDOWS = ['change_24h', 'change_7d', 'change_30d'];
+
 // Columns you can hide (1-based positions in the table; the picture and name always show).
 const COLUMNS = [
   { key: 'category', label: 'Category', index: 3 }, { key: 'qty', label: 'Qty', index: 4 },
   { key: 'price', label: 'Price', index: 5 }, { key: 'best', label: 'Best 3 to sell', index: 6 },
   { key: 'stickers', label: 'Stickers', index: 7 }, { key: 'value', label: 'Value', index: 8 },
-  { key: 'change_24h', label: '24h change', index: 9 }, { key: 'change_7w', label: '7-week change', index: 10 },
+  { key: 'change_24h', label: '24h change', index: 9 }, { key: 'change_7d', label: '7-day change', index: 10 },
+  { key: 'change_30d', label: '30-day change', index: 11 },
 ];
 
 export class InventoryView {
@@ -57,6 +60,7 @@ export class InventoryView {
       moverWindow: 'change_24h',
       ...store.get(`view:${scope}`, {}),
     };
+    if (!MOVER_WINDOWS.includes(this.state.moverWindow)) this.state.moverWindow = 'change_24h';   // (once 7 weeks)
     this.collapsed = new Set();
     this.mixChart = null;
     this.state.q = '';
@@ -426,7 +430,7 @@ export class InventoryView {
     const best = item.sell_quotes.find((q) => q.counted !== false);
     const basisNote = { sales: ' · recent sales', sticker_inside: ' · sticker inside' }[best?.basis] || '';
     const via = best
-      ? `<div class="sub"${item.set_aside.length ? ` title="${number(item.set_aside.length)} unrealistic listing(s) ignored"` : ''}>via ${esc(item.sell_market_label)}${best.wallet ? ` · ${esc(noCashLabel(best.market, true))}` : ''}${basisNote}</div>`
+      ? `<div class="sub"${item.set_aside.length ? ` title="${esc(asideSummary(item.set_aside))} left out"` : ''}>via ${esc(item.sell_market_label)}${best.wallet ? ` · ${esc(noCashLabel(best.market, true))}` : ''}${basisNote}</div>`
       : '';
     return `<tr class="row" tabindex="0" data-key="${esc(key)}" data-i="${index}">
       <td>${thumbHtml(item)}</td>
@@ -440,7 +444,8 @@ export class InventoryView {
       <td class="num" data-v="${item.sticker_premium || ''}">${stickerCell}</td>
       <td class="num strong" data-v="${v(valueNumber)}">${value}</td>
       <td class="num" data-v="${v(item.change_24h)}">${deltaHtml(item.change_24h)}</td>
-      <td class="num" data-v="${v(item.change_7w)}">${deltaHtml(item.change_7w)}</td>
+      <td class="num" data-v="${v(item.change_7d)}">${deltaHtml(item.change_7d)}</td>
+      <td class="num" data-v="${v(item.change_30d)}">${deltaHtml(item.change_30d)}</td>
       <td><div class="row-actions-cell">${actions.join('')}</div></td>
     </tr>`;
   }

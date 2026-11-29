@@ -122,13 +122,15 @@ def test_price_changes_from_snapshots(client):
     post(client, "/api/items", {"market_hash_name": name})
     add_quote(name, "steam", 1.10)
     yesterday = (date.today() - timedelta(days=1)).isoformat()
-    weeks_ago = (date.today() - timedelta(days=50)).isoformat()
+    week_ago = (date.today() - timedelta(days=8)).isoformat()
+    month_ago = (date.today() - timedelta(days=31)).isoformat()
     # Changes compare what you'd receive after fees, worked out from each day's saved market prices.
     db.executemany("INSERT INTO price_snapshots VALUES (?, 'steam', ?, ?, 'USD')",
-                   [(name, yesterday, 1.0), (name, weeks_ago, 0.5)])
+                   [(name, yesterday, 1.0), (name, week_ago, 0.55), (name, month_ago, 0.5)])
     item = client.get("/api/items?scope=total").get_json()["items"][0]
     assert item["change_24h"] == pytest.approx(10.0)
-    assert item["change_7w"] == pytest.approx(120.0)
+    assert item["change_7d"] == pytest.approx(100.0)
+    assert item["change_30d"] == pytest.approx(120.0)
 
 
 def test_snapshot_and_history_in_other_currency(client):

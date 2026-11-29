@@ -38,7 +38,9 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _PLACEHOLDER_RE = re.compile(r"%[a-z_]+(?::\d+)?%")
 
 _inventory_client = RateLimitedClient(
-    "Steam inventory", min_interval=Config.STEAM_INVENTORY_MIN_INTERVAL, base_backoff=30, max_retries=2
+    "Steam inventory", min_interval=Config.STEAM_INVENTORY_MIN_INTERVAL, base_backoff=30, max_retries=2,
+    # Steam usually answers the first request with "please wait" and then sends the inventory: normal.
+    wait_message="Steam asks for a short wait before sharing your inventory (about {seconds} seconds)…",
 )
 _profile_client = RateLimitedClient("Steam profile lookup", min_interval=2.0, base_backoff=30, max_retries=1)
 

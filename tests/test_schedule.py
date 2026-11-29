@@ -9,7 +9,7 @@ import pytest
 from backend import cache, currency, db, jobs, refresh, settings
 from backend.http_client import ApiError
 from backend.markets import SOURCES
-from tests.conftest import HEADERS
+from tests.conftest import FAKE_STEAM_ID, HEADERS
 
 TODAY = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -117,3 +117,157 @@ def test_offline_refresh_is_not_complete(client, monkeypatch):
     monkeypatch.setattr(SOURCES["waxpeer"], "load_rows", lambda: [["Recoil Case", 0.6, 5, None]])
     result = refresh.refresh_prices(Job())
     assert result["complete"] is True and result["fresh"] == ["waxpeer"]
+
+
+@pytest.fixture
+def toasts(monkeypatch):
+    from backend import notify
+
+    shown = []
+    monkeypatch.setattr(notify, "toast", lambda title, lines, **kind: shown.append(title) or True)
+    return shown
+
+
+def test_an_automatic_update_that_fails_says_so(clock, monkeypatch, toasts):
+    def broken(job):
+        raise RuntimeError("the database is locked")
+
+    with pytest.raises(RuntimeError):
+        jobs.automatic("refresh", broken)(jobs.Job("refresh", "Price refresh"))
+    assert toasts == ["Refreshing your CS2 prices", "Couldn't finish updating your CS2 inventory"]
+
+
+def test_a_background_update_that_fails_says_so_and_clears_its_marker(clock, monkeypatch, toasts):
+    monkeypatch.setattr(refresh, "refresh_prices", lambda job: (_ for _ in ()).throw(RuntimeError("boom")))
+    clock["now"] = at(13)
+    with pytest.raises(RuntimeError):
+        jobs.background_update()
+    assert toasts == ["Updating your CS2 inventory", "Couldn't finish updating your CS2 inventory"]
+    assert not jobs.background_update_running()
+
+
+def test_the_marker_stays_fresh_while_the_background_update_works(clock, monkeypatch, toasts):
+    import os
+    import time
+
+    monkeypatch.setattr(jobs, "MARKER_BEAT_SECONDS", 0.05)
+    seen = {}
+
+    def slow_refresh(job):
+        marker = jobs._update_marker()
+        old = time.time() - 600
+        os.utime(marker, (old, old))                            # as if it had been working for 10 minutes
+        time.sleep(0.3)
+        seen["running"] = jobs.background_update_running()      # touched again meanwhile
+        return {"complete": True}
+
+    monkeypatch.setattr(refresh, "refresh_prices", slow_refresh)
+    monkeypatch.setattr(jobs, "_notify_update", lambda complete: None)
+    clock["now"] = at(13)
+    jobs.background_update()
+    assert seen["running"] is True and not jobs.background_update_running()
+
+
+def test_a_marker_left_by_a_stopped_update_goes_stale(app):
+    import os
+    import time
+
+    from backend import db, memo
+
+    marker = jobs._update_marker()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(str(time.time()), encoding="utf-8")
+    try:
+        assert jobs.background_update_running() and db.background_writing()
+        old = time.time() - 3 * 3600                            # the PC was shut down mid-update
+        os.utime(marker, (old, old))
+        assert not jobs.background_update_running()
+        db.data_version()
+        once = memo.cached(("t",), object)
+        assert memo.cached(("t",), object) is once              # the dashboard reuses its work again
+    finally:
+        marker.unlink()
+
+
+def test_no_second_update_beside_the_background_one(clock, client):
+    import time
+
+    marker = jobs._update_marker()
+    marker.write_text(str(time.time()), encoding="utf-8")
+    try:
+        for path in ("/api/prices/refresh", "/api/steam/sync"):
+            answer = client.post(path, json={"steam_id": FAKE_STEAM_ID}, headers=HEADERS)
+            assert answer.status_code == 409 and "already running in the background" in answer.get_json()["error"]
+        assert not jobs.jobs.busy()
+    finally:
+        marker.unlink()
+
+
+def test_the_dashboard_shows_the_background_update_and_how_it_ended(clock, client, monkeypatch, toasts):
+    import time
+
+    from backend import window
+
+    monkeypatch.setattr(jobs, "MARKER_BEAT_SECONDS", 0.05)
+    seen = {}
+
+    def refresh_prices(job):
+        job.update(message="Fetching Skinport prices…")
+        job.warn("CSFloat asked the app to slow down.")
+        time.sleep(0.3)                                          # the dashboard looks meanwhile
+        seen["job"] = client.get("/api/jobs/current").get_json()["job"]
+        seen["status"] = client.get("/api/status").get_json()["job"]
+        seen["window"] = window.status_line()
+        return {"complete": True}
+
+    monkeypatch.setattr(refresh, "refresh_prices", refresh_prices)
+    monkeypatch.setattr(jobs, "_notify_update", lambda complete: None)
+    clock["now"] = at(13)
+    jobs.background_update()
+    running = seen["job"]
+    assert running["status"] == "running" and running["background"] and running["message"] == "Fetching Skinport prices…"
+    assert seen["status"]["id"] == running["id"]                # shown as soon as the page opens, too
+    assert seen["window"] == "Daily update (in the background): Fetching Skinport prices…"
+    ended = client.get("/api/jobs/current").get_json()["job"]
+    assert (ended["id"], ended["status"]) == (running["id"], "done")      # so the page reloads its figures
+    assert ended["warnings"] == ["CSFloat asked the app to slow down."]   # and shows what it said
+
+
+
+def test_a_marker_caught_mid_rewrite_keeps_what_it_said(app):
+    import json
+    import time
+
+    marker = jobs._update_marker()
+    marker.write_text(json.dumps({"started": time.time(), "label": jobs.BACKGROUND_LABEL, "kind": "daily",
+                                  "job": {"message": "Fetching Skinport prices…"}}), encoding="utf-8")
+    try:
+        assert jobs.background_job()["message"] == "Fetching Skinport prices…"
+        marker.write_text('{"started": 17', encoding="utf-8")              # half-written, read at just that moment
+        assert jobs.background_job()["message"] == "Fetching Skinport prices…"   # not "Starting…"
+    finally:
+        marker.unlink()
+
+
+def test_the_weekly_summary_goes_out_once_a_week(app):
+    from datetime import date
+
+    assert jobs.weekly_due(date(2026, 11, 26)) is False             # the very first: waits for Sunday
+    assert settings.get("last_weekly_summary") == "2026-11-26"
+    assert jobs.weekly_due(date(2026, 11, 28)) is False             # Saturday
+    assert jobs.weekly_due(date(2026, 11, 29)) is True              # Sunday
+    settings.set_value("last_weekly_summary", "2026-11-29")
+    assert jobs.weekly_due(date(2026, 11, 30)) is False             # sent on Sunday: not again on Monday
+    assert jobs.weekly_due(date(2026, 12, 7)) is True               # the PC was off on Sunday 6 Dec: Monday then
+
+
+def test_the_weekly_summary_follows_a_complete_update(clock, monkeypatch, toasts):
+    settings.set_value("last_weekly_summary", "2000-01-01")
+    clock["now"] = at(13)
+    monkeypatch.setattr(refresh, "refresh_prices", lambda job: {"complete": False})
+    jobs.background_update()
+    assert not any(t.startswith("Your week") for t in toasts)          # not after a failed one
+    monkeypatch.setattr(refresh, "refresh_prices", lambda job: {"complete": True})
+    jobs.background_update()
+    assert toasts[-1].startswith("Your week: inventory")
+    assert settings.get("last_weekly_summary") == clock["now"].date().isoformat()

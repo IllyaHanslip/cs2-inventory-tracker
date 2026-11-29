@@ -18,7 +18,7 @@ from typing import Any
 from . import db
 
 # Everything an undoable change can touch. Parents first (rows are put back in this order).
-TABLES = ("items", "item_stickers", "item_evidence", "inventory_changes", "ledger")
+TABLES = ("items", "item_stickers", "item_evidence", "inventory_changes", "ledger", "watchlist")
 # What must be unchanged for an undo to be safe (CSFloat sticker evidence is refreshed by itself,
 # and putting back the copy from a few minutes earlier is harmless).
 WATCHED = ("items", "item_stickers", "inventory_changes", "ledger")

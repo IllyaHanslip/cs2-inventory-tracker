@@ -10,6 +10,7 @@ import json
 import math
 import statistics
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -47,9 +48,11 @@ class Valuator:
         # Wallet) are still shown, but don't set any price or value.
         self.cash_only: bool = bool(self.prefs.get("cash_only", False))
         self.fee_overrides = self.prefs.get("selling_fees") or {}   # (before screening: it asks cash_out)
+        self._profiles: dict[str, dict[str, Any]] = {}
         # Quotes, sales and the listing check don't depend on the "Values from" switch: worked out
         # once per version of the data and shared (read-only) by every valuation until it changes.
-        core = memo.cached(("valuator", self.signature()), self._core) if shared else self._core()
+        # (Worked out again each day too: a price can become out of date overnight - see _set_aside_old.)
+        core = memo.cached(("valuator", self.signature(), date.today().isoformat()), self._core) if shared else self._core()
         (self.sales, self.sales_by_source, self.sales_feeds, self.set_aside, self.trusted_sales,
          self.quotes, self.prices, self.lowest, self.liquidity) = core
         self.premium_cap = float(self.prefs.get("sticker_premium_cap", Config.STICKER_PREMIUM_CAP))
@@ -64,7 +67,7 @@ class Valuator:
     def signature(self) -> tuple:
         """The settings everything shared between valuations depends on (memo.py keys)."""
         return (self.base, self.strategy, tuple(sorted(self.prefs.get("enabled_markets") or [])),
-                json.dumps(self.fee_overrides, sort_keys=True))
+                json.dumps(self.fee_overrides, sort_keys=True), self.prefs.get("stale_days"))
 
     def _core(self) -> tuple:
         self.sales = self._load_sales()
@@ -81,16 +84,24 @@ class Valuator:
                 self.quotes, self.prices, self.lowest, self.liquidity)
 
     # ------------------------------------------------------------------- fees
+    def _profile(self, market: str) -> dict[str, Any]:
+        """A market's fees, looked up once per valuation (they're asked for tens of thousands of times)."""
+        found = self._profiles.get(market)
+        if found is None:
+            found = self._profiles[market] = fees.profile(market, self.fee_overrides)
+        return found
+
     def net(self, market: str, price: float | None) -> float | None:
         """What you'd receive after selling at ``price`` on ``market`` and withdrawing it."""
-        return fees.net(market, price, self.fee_overrides, self._to_eur)
+        steps = fees.breakdown(market, price, self.fee_overrides, self._to_eur, self._profile(market))
+        return steps["net"] if steps else None
 
     def fee_steps(self, market: str, price: float | None) -> dict[str, Any] | None:
         """Selling price -> selling fee -> withdrawal fee -> what you receive, on ``market``."""
-        return fees.breakdown(market, price, self.fee_overrides, self._to_eur)
+        return fees.breakdown(market, price, self.fee_overrides, self._to_eur, self._profile(market))
 
     def cash_out(self, market: str) -> bool:
-        return bool(fees.profile(market, self.fee_overrides)["cash_out"])
+        return bool(self._profile(market)["cash_out"])
 
     def counts(self, market: str) -> bool:
         """Whether a market's price can be an item's value under the "Values from" switch."""
@@ -269,7 +280,37 @@ class Valuator:
                 drop += list(group.index[group["market"] == market])
                 self.set_aside.setdefault(name, []).append({"market": market, "price": listings[market],
                                                             "url": urls.get(market), **verdict})
-        return df.drop(index=drop)
+        # Out-of-date prices only after that: they still help show what's unrealistic, and one is
+        # only left out while a fresh, realistic price remains.
+        return self._set_aside_old(df.drop(index=drop))
+
+    def _set_aside_old(self, df: pd.DataFrame) -> pd.DataFrame:
+        """A market's price not updated for STALE_PRICE_DAYS doesn't set the item's value while another
+        market has a fresher one (CSFloat is asked about part of the list per run, so some of its
+        prices age). Your own manual prices never count as old. If every price is old, all are kept."""
+        if df.empty:
+            return df
+        from .markets import SOURCES
+
+        stale = float(self.prefs.get("stale_days") or Config.STALE_PRICE_DAYS)     # Settings: 2, 3, 5 or 7
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=stale)).replace(microsecond=0).isoformat()
+        # A price file its publisher has stopped updating is old however recently it was fetched.
+        stale_feeds = {key: days for key, source in SOURCES.items()
+                       if (days := source.published_days()) is not None and days >= stale}
+        automatic = df["is_manual"] != 1
+        old = automatic & ((df["fetched_at"].fillna("") < cutoff) | df["market"].isin(stale_feeds))
+        fresh_names = set(df.loc[automatic & ~old, "market_hash_name"])
+        old &= df["market_hash_name"].isin(fresh_names)
+        now = datetime.now(timezone.utc)
+        for row in df[old].itertuples():
+            try:
+                days = stale_feeds.get(row.market) or (now - datetime.fromisoformat(row.fetched_at)).days
+            except (TypeError, ValueError):
+                days = None
+            self.set_aside.setdefault(row.market_hash_name, []).append(
+                {"market": row.market, "price": float(row.price_base), "url": row.url, "reason": "old",
+                 "fetched_at": row.fetched_at, "days": days})
+        return df[~old]
 
     def _valuation_prices(self) -> dict[str, float]:
         df = self.quotes

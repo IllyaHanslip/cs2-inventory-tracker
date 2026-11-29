@@ -223,6 +223,11 @@ def seed() -> None:
     for _source, name, _qty, price, _days in DEMO_MORE:
         series[name] = _walk(price, HISTORY_DAYS, more, 0.012 if price > 50 else 0.02)
         mults[name] = {m: more.uniform(lo, hi) for m, (lo, hi, _) in market_ranges.items()}
+    watched = random.Random(733)      # (a generator of its own: the rest of the demo stays as it was)
+    for name, price, _share in DEMO_WATCHLIST:
+        if name not in series:
+            series[name] = _walk(price, HISTORY_DAYS, watched, 0.012 if price > 50 else 0.02)
+            mults[name] = {m: watched.uniform(lo, hi) for m, (lo, hi, _) in market_ranges.items()}
     val_mult = {name: sorted(m.values())[len(m) // 2] for name, m in mults.items()}
     low_mult = {name: min(m.values()) for name, m in mults.items()}  # stickers use the cheapest listing
 
@@ -382,6 +387,43 @@ DEMO_ALERTS = [
 ]
 
 
+# The Watchlist: (item, USD price, where its alerts were measured from as a share of now). The first
+# has fallen 13 % since it was added, so its alert has gone off; one is an item the demo owns.
+DEMO_WATCHLIST = [
+    ("AK-47 | Asiimov (Field-Tested)", 45.0, 1.15),
+    ("Gallery Case", 1.10, 1.0),
+    ("★ Sport Gloves | Vice (Field-Tested)", 920.0, 1.0),
+    ("Sticker | Vitality (Holo) | Paris 2023", 4.2, 1.0),
+]
+
+DEMO_WATCHES = [
+    ("Dreams & Nightmares Case", 0.87),
+    ("Glock-18 | Water Elemental (Minimal Wear)", 0.98),
+]
+
+# Watched for a fall: (item, its best since as a share of now). The knife is 17 % below its best, so
+# its alert (15 %) has gone off; the other is a little below its best and still waiting.
+DEMO_FALLS = [
+    ("★ Karambit | Doppler (Factory New)", 1.2),
+    ("M4A1-S | Printstream (Minimal Wear)", 1.03),
+]
+
+# Alerts that went off before (the bell's History): (days ago, kind, item, its price then as a share
+# of today's, what it said).
+DEMO_PAST_ALERTS = [
+    (21, "price", "Recoil Case", 0.74, {"direction": "below", "at": 1.01}),
+    (16, "sell", "Dreams & Nightmares Case", 0.95, {"reasons": ["rise"], "pct": 11.2, "days": 30, "market": "Skinport"}),
+    (9, "fall", "★ Karambit | Doppler (Factory New)", 0.92, {"pct": -15.4, "market": "CSFloat"}),
+    (4, "sell", "Glock-18 | Water Elemental (Minimal Wear)", 1.0, {"reasons": ["high"], "pct": None, "days": 30, "market": "CSFloat"}),
+]
+
+# Notes on watched items (most have none).
+DEMO_NOTES = {
+    "AK-47 | Asiimov (Field-Tested)": "Want one for the loadout - worth it under $40",
+    "★ Sport Gloves | Vice (Field-Tested)": "Long shot: only if they drop below $850",
+}
+
+
 def _seed_alerts(valuator) -> None:
     from . import alerts
 
@@ -389,4 +431,40 @@ def _seed_alerts(valuator) -> None:
         now = alerts.current_value(valuator, name)
         if now:
             alerts.add(name, direction, round(now * share, 2))
+    # Watching two to sell: one already up 15 % since (so it has gone off), one still waiting.
+    for name, share in DEMO_WATCHES:
+        now = alerts.current_value(valuator, name)
+        if now:
+            alerts.watch(name, alerts.DEFAULT_RISE, True, valuator, start_scale=share)
+    for i, (name, share) in enumerate(DEMO_FALLS):
+        watch_id = alerts.watch_fall(name, alerts.DEFAULT_FALL, valuator, start_scale=share)
+        since = (datetime.now(timezone.utc) - timedelta(days=12 - 5 * i)).replace(microsecond=0).isoformat()
+        best_at = (datetime.now(timezone.utc) - timedelta(days=4 - i)).replace(microsecond=0).isoformat()
+        peaks = {m: {**p, "at": best_at} for m, p in json.loads(
+            db.query_one("SELECT peaks FROM fall_watches WHERE id = ?", (watch_id,))["peaks"]).items()}
+        db.execute("UPDATE fall_watches SET since = ?, created_at = ?, peaks = ? WHERE id = ?",
+                   (since, since, json.dumps(peaks), watch_id))
+    from . import watchlist
+
+    for i, (name, _price, share) in enumerate(DEMO_WATCHLIST):
+        item_id = watchlist.add(name, valuator, start_scale=share)
+        added = (datetime.now(timezone.utc) - timedelta(days=18 - 4 * i)).replace(microsecond=0).isoformat()
+        db.execute("UPDATE watchlist SET added_at = ?, base_at = ?, note = ? WHERE id = ?",
+                   (added, added, DEMO_NOTES.get(name), item_id))
     alerts.check(valuator)
+    # A few that went off before, for the bell's History: (days ago, kind, item, share of today's price, what it said).
+    past = []
+    for days, kind, name, share, said in DEMO_PAST_ALERTS:
+        now = alerts.current_value(valuator, name)
+        if not now:
+            continue
+        detail = {k: v for k, v in said.items() if k not in ("market", "at")}
+        value = round(now * share, 4)
+        if kind == "price":                       # the price it was set at
+            detail["price"] = round(value * said["at"], 2)
+        if kind == "fall":                        # its best, before falling that far
+            detail["peak"] = round(value / (1 + said["pct"] / 100), 4)
+        when = (datetime.now(timezone.utc) - timedelta(days=days, hours=3)).replace(microsecond=0).isoformat()
+        past.append((when, kind, name, value, valuator.base, said.get("market"), json.dumps(detail)))
+    db.executemany("INSERT INTO alert_log (fired_at, kind, market_hash_name, value, currency, market, detail) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?)", sorted(past))

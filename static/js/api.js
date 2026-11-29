@@ -9,9 +9,10 @@ export class ApiError extends Error {
   }
 }
 
-/** Where "Export CSV" downloads from (scope: public / total, or ledger for Profit & Loss). */
+/** Where "Export CSV" downloads from (scope: public / total, ledger for Profit & Loss, or watchlist). */
 export function exportUrl(scope) {
   if (DEMO_SITE) return demoExportPath(scope);
+  if (scope === 'watchlist') return '/api/watchlist.csv';
   return scope === 'ledger' ? '/api/ledger.csv' : `/api/export.csv?scope=${scope}`;
 }
 
@@ -28,7 +29,9 @@ export async function api(path, { method = 'GET', body, params } = {}) {
   }
   const options = { method, headers: { Accept: 'application/json' } };
   if (method !== 'GET') options.headers['X-Requested-With'] = 'cs2-tracker'; // CSRF guard expected by the server
-  if (body !== undefined) {
+  if (body instanceof FormData) {
+    options.body = body;                       // a file (the browser sets its own Content-Type)
+  } else if (body !== undefined) {
     options.headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(body);
   }

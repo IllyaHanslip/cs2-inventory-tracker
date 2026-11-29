@@ -41,7 +41,30 @@ install) · **[Download the Windows app](https://github.com/IllyaHanslip/cs2-inv
   in the bottom corner, or H) lists everything from the last day with how long ago it came.
 - **Several items at once**: tick items in a container (Shift+click ticks a run) and move or remove them together.
 - **Price alerts**: "tell me when this sells for above / below £X" (after fees), set from any item's details. You're
-  told in the dashboard and with a Windows notification; the bell at the top lists them.
+  told in the dashboard and with a Windows notification; the bell at the top lists them, and its **History** keeps
+  every alert that went off (the last 1,000) with what it said and the price then - searchable, and an item's
+  details show its own.
+- **Watch to sell**: for items you'd sell at a better price, "tell me when one brings in 10 % more than now (or 5-25 %),
+  or its most for 30 days". Each time it goes off, the next rise is measured from there; a 30-day high counts once
+  there are two weeks of prices to compare with, at most once a week.
+- **Watch for a fall**: for items you'd rather not see slip, "tell me if one brings in 15 % (5-25 %) less than the
+  best it reaches". The best is followed while you watch, so a rise that's slipping away is caught too; after it goes
+  off, the next fall is measured from there. Each market is compared only with itself, as for every alert. Or
+  watch **everything you own** at once (Settings): every item worth at least the amount you pick (a slider of round
+  amounts up to your dearest item, or a box for an exact one - or every item), at one %; leave any one out from its
+  details.
+- **Watchlist**: a tab for items you'd like to buy - ones you don't own yet, or more of something you do. Each is
+  priced on every market like your own items and its history builds up day by day; you're told when what you'd pay
+  (the cheapest listing, Steam included) drops 10 % (5-25 %), hits its lowest for 30 days, or reaches a price you set.
+  Like watching to sell, a move is measured on one market compared with itself, so a market dropping out or coming
+  back (an out-of-date price, Steam's dearer average) can't set an alert off. Watching more items costs nothing on
+  most markets; CSFloat, asked one item at a time, shares its turns between your items and watched ones, oldest
+  price first (or yours first, or the watchlist's - Settings) - the tab says how that works out for your list. Add
+  items by name, several at once (paste a list or import a CSV: a name on each line and, if you like, the most you'd
+  pay - "AK-47 | Redline (Field-Tested), 25"), or with one click from an item's details ("Watch to buy more") or a
+  sale on Profit & Loss ("Watch to buy back"). Keep a note on any of them (why you're watching, what you'd pay):
+  it shows under its name, and the search finds it. **Export CSV** saves the list (with prices and notes) as a
+  spreadsheet that "Add several" reads straight back in.
 - **Profit & Loss**: everything you've bought and sold, with prices only where you gave them (nobody remembers
   what they paid years ago). Switch between **actual profit** (sales where you gave both what you paid and what
   you got), **money gained** (everything you've sold for) and **money spent** (every purchase with a price),
@@ -71,6 +94,8 @@ install) · **[Download the Windows app](https://github.com/IllyaHanslip/cs2-inv
   you'd use; the slider shows how much those can raise. It assumes you list a little under each market's price so
   yours sell first (2% by default; choose 0-10%), and tells you what to list at. It keeps part of each item for
   later in case prices go up (half by default), selling the rest of every item first and the kept share only if needed.
+  Items whose best selling price is higher than on any of the last 30 days (that market compared with itself) are
+  marked "30-day high".
   Press Keep on any row to never sell that item; "Kept items" lists everything you've kept, with Unkeep to bring any back.
 - **Group by anything**: event (Paris 2023, Budapest 2025…), collection, type (knives, gloves, rifles…), weapon,
   rarity, wear or container, with subtotals.
@@ -136,29 +161,36 @@ The app keeps running while its window is open. Whenever you open it, it brings 
 away (the **daily update**: Steam re-sync, prices, snapshot, if it hasn't run yet today), then refreshes prices
 when they're over 12 hours old while it stays open. **Refresh prices** fetches immediately, any time.
 
-**Keep it updating while the app is closed (Windows):** this adds a scheduled task, for your account only, that
-runs the daily update in the background with no window, never before 12:00: at 12:00 if the PC is on, or as soon
-as it's on after that. If the markets can't be reached (say the internet is down), it tries again the next hour.
+**Keep it updating while the app is closed (Windows):** switch on **Update while the app is closed** in Settings
+(and pick the time it starts - 12:00 unless you change it). That adds a scheduled task, for your account only and
+with no admin rights, that runs the daily update in the background with no window, never before that time: at that
+time if the PC is on, or as soon as it's on after that. If the markets can't be reached (say the internet is down), it tries again the next hour.
 Once today's update has happened, by the task or because you opened the dashboard, it does nothing more until
 tomorrow; those hourly checks only read your local database and use no internet. Each run is noted in
 `data\update.log`. Days the PC is off all day are skipped; charts carry the last value across.
 
 When an update starts by itself - this background one, or the open app's own - a **Windows notification** says
 so, and another sums up what it found when it's done: your total and the change since yesterday, the biggest riser and faller, how many items moved 10 %+ (`ALERT_MOVE_PCT`), items that now sell best
-on a different market, and any unrealistic listings it ignored. Clicking it opens the dashboard. The script also
-registers the notifications' name and the link they open, under your account only; if you set it up before
-notifications existed, run it again. Turn them off with `NOTIFICATIONS=false`.
+on a different market, and any unrealistic listings it ignored. Once a week (on Sunday, or the day you choose, or
+with the first update after it) another sums up the week: how your inventory's value moved over 7 days, the biggest
+mover each way, and how your watchlist is doing. Settings chooses which of these you get, and quiet hours when none
+pop up (price alerts then wait under the bell). Clicking one opens the dashboard. Notifications from the update
+that runs while the app is closed say, in small print, that automatic updates are on and can be turned off in the
+app's Settings. Switching it on also registers the notifications' name and the link they open, under your account
+only. Turn notifications off with `NOTIFICATIONS=false`.
 
 An update downloads about 6 MB (mostly the Skinport, Market.CSGO and Waxpeer price lists, plus Skinport's sales
 history and the Steam price file, each fetched at most once a day or so). The one-per-item CSFloat requests are
 small and spaced seconds apart, so they never hog a slow connection.
+
+The same task can be set up from PowerShell instead (the switch in Settings shows it either way):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-daily-update.ps1           # add -DryRun to preview
 powershell -ExecutionPolicy Bypass -File scripts\install-daily-update.ps1 -Remove   # remove it again
 ```
 
-To use another time, set `DAILY_UPDATE_TIME` in `.env` and pass the same time to the script with `-Time`.
+With the script, another time is `-Time 18:00` (set the same in Settings, or `DAILY_UPDATE_TIME` in `.env`).
 Using the Windows app instead of Python? Add `-Exe "C:\path\to\CS2-Inventory-Intelligence.exe"`; the task then
 runs the app with `--update`, and notifications open the app.
 
@@ -170,7 +202,7 @@ Every button with a shortcut shows its key, and **?** lists them all. They never
 
 | Key | What it does |
 |---|---|
-| **1**–**6** | Go to a tab (1 Public Inventory … 6 Profit & Loss) |
+| **1**–**7** | Go to a tab (1 Public Inventory … 6 Profit & Loss, 7 Watchlist) |
 | **[** / **]** | Previous / next tab |
 | **/** | Search the list on this tab (or in the container you have open) |
 | **R** (**Shift+R**) | Refresh prices (every price, even ones fetched recently) |
@@ -266,7 +298,7 @@ open **Profile → Developers**, create a key, and put it in `.env` as `CSFLOAT_
   | Waxpeer | 6 % | ~2 % (crypto) | Yes |
   | BUFF163 (manual quotes) | 2.5 % | 1 % | No by default (only verified Chinese residents can withdraw) |
 
-- **History and 24h / 7-week changes** come from the app's own daily snapshots, so they appear once it has run
+- **History and 24h / 7-day / 30-day changes** come from the app's own daily snapshots, so they appear once it has run
   long enough. Item history is worked out after fees from each market's saved daily prices. Portfolio totals
   saved by older versions (at market value) are converted once, using each day's saved prices.
 - **Changes count price moves only.** The chart line shows what your portfolio was worth each day, so it jumps
@@ -283,7 +315,8 @@ open **Profile → Developers**, create a key, and put it in `.env` as `CSFLOAT_
   rebuilt once a day. The app downloads it (about 0.5 MB) at most every few hours, and only when it has changed,
   from CSGOTrader's server. It never asks Steam itself for prices, because Steam rate-limits that heavily, so there's
   nothing that could get your connection blocked by Steam. Being an average of real sales rather than the cheapest
-  listing right now, it can be a day behind sudden moves, and it has no sale counts.
+  listing right now, it can be a day behind sudden moves, and it has no sale counts. If the file stops being
+  updated for 3 days, its prices count as out of date (see CSFloat below) and Settings says so.
 - **Skinport, Market.CSGO and Waxpeer** publish free price lists. They're fetched once and cached for 30
   minutes. **CSFloat** uses its official API. Skinport's public **sales history** (what items actually sold for
   over the last 7–90 days) is fetched the same way and used for the price check.
@@ -300,8 +333,12 @@ open **Profile → Developers**, create a key, and put it in `.env` as `CSFLOAT_
 - **CSFloat** prices are fetched one item at a time. If CSFloat answers "too many requests", the app stops at
   once and leaves it alone for a while instead of asking again on every refresh: an hour after a run that got
   a good batch of prices first, longer each time it refuses early (up to a day), and never sooner than CSFloat
-  itself says. Sticker comparisons leave it alone then too. Next time it fetches your most valuable items
-  first. The banner at the top shows each market's progress and how long is left.
+  itself says. Sticker comparisons leave it alone then too. Each run starts with the items whose CSFloat prices
+  are oldest, so every item takes its turn even when CSFloat answers only part of the list, and after the daily
+  update it's asked again later the same day (once its wait is over, a few times a day at most) about prices more
+  than a day old. A price not updated for 3 days doesn't set an item's value while another market has a fresher
+  one (`STALE_PRICE_DAYS`); the item view lists it as out of date. Settings shows how many CSFloat prices were
+  updated in the last day. The banner at the top shows each market's progress and how long is left.
 - **Estimates only**: fees change, sticker values are estimates, and none of this is financial advice.
 
 ## Privacy and security
@@ -309,6 +346,15 @@ open **Profile → Developers**, create a key, and put it in `.env` as `CSFLOAT_
 - **Local and read-only**: the server only listens on `127.0.0.1`, there are no accounts, and nothing can trade
   or move items.
 - **Your data stays private**: your keys (`.env`), database and exports (`data/`) are git-ignored.
+- **Daily backups**: each daily update first saves a compressed copy of your data in `data/backups/` and keeps
+  the last 7 (or 14 or 30). Settings > Your data lists them: Restore puts one back (asking first), and your data as it was
+  just before is saved too, so a restore can be undone. "Back up now" makes one straight away, Download saves any of
+  them wherever you like, and "Restore from a file" puts a downloaded one back - say on a new PC. (Or by hand: close
+  the app, unzip it, and put `cs2_tracker.db` in place of `data/cs2_tracker.db`.)
+- **History kept for later**: besides each day's prices, the app keeps each day's listing counts and recent-sales
+  figures (the `daily_volumes` and `sale_snapshots` tables, roughly 100-200 MB a year), so trends, or forecasts
+  one day, have something to work from. Settings > Your data downloads them as spreadsheets (CSV): daily
+  prices with listing counts, daily sales, and daily totals.
 - **Privacy check**: `scripts/check_secrets.py` blocks API keys, real SteamIDs, email addresses, personal file
   paths and private files from being committed. Turn on the pre-commit hook in your clone with
   `git config core.hooksPath .githooks`.
@@ -323,6 +369,13 @@ python -m pytest                     # test suite (no network needed)
 python scripts/check_secrets.py      # privacy check of everything that would be committed
 python scripts/build_demo_site.py --out site   # the static live demo (what GitHub Pages serves)
 ```
+
+**The tests**: over 200 automatic tests, run by GitHub on every push and in under a minute on your own PC. Each
+starts from an empty database with a made-up SteamID and faked answers from the markets, so they never touch
+your real data or the internet (a test that tries to go online fails on purpose). They cover reading each
+market's prices; backing off when a market says "slow down"; values after each site's fees; spotting unrealistic
+listings; Steam sync and storage units; history and charts; the daily update and its notifications; undo, price
+alerts and Profit & Loss; and the privacy check above.
 
 To build the one-file Windows app yourself:
 

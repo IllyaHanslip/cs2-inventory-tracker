@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from config import Config
@@ -80,7 +81,9 @@ def update_summary(frame: pd.DataFrame, summary: dict[str, Any], currency: str) 
     before = settings.get("last_best_markets") or {}
     switched = [name for name, market in now.items() if before.get(name) and before[name] != market]
     settings.set_value("last_best_markets", now)
-    ignored = int(frame["set_aside"].map(len).sum()) if not frame.empty and "set_aside" in frame else 0
+    # (Unrealistic listings only: a price that's merely out of date isn't news.)
+    ignored = (int(frame["set_aside"].map(lambda aside: sum(a.get("reason") != "old" for a in aside)).sum())
+               if not frame.empty and "set_aside" in frame else 0)
     return {
         "total": total, "currency": currency, "today": today, "today_pct": pct,
         "gainer": moved["gainers"][0] if moved["gainers"] else None,
@@ -90,6 +93,58 @@ def update_summary(frame: pd.DataFrame, summary: dict[str, Any], currency: str) 
         "switched_example": (switched[0], market_label(now[switched[0]])) if switched else None,
         "ignored": ignored,
     }
+
+
+WEEK = {"change_7d": (7, 3)}   # a week back, or up to 3 days before that if a day was missed
+
+
+def weekly_summary(frame: pd.DataFrame, summary: dict[str, Any], valuator) -> dict[str, Any]:
+    """How the week went: the total and its change over 7 days (items added or removed left out),
+    and the biggest mover each way in money, after fees."""
+    from . import history
+
+    total = float(summary.get("total_value") or 0.0)
+    pct = history.portfolio_changes("total", total, valuator.fx, valuator.base, summary.get("item_count"),
+                                    valuator.cash_only, windows=WEEK).get("change_7d")
+    week = frame.copy()
+    if not week.empty:
+        names = list(dict.fromkeys(week["market_hash_name"]))
+        moved = history.price_changes(names, valuator, WEEK).set_index("market_hash_name")["change_7d"]
+        week["change_7d"] = week["market_hash_name"].map(moved)
+    top = movers(week, "change_7d", limit=1)
+    from . import watchlist
+
+    return {"watch": watchlist.weekly(valuator), "total": total, "currency": valuator.base, "week_pct": pct,
+            "week": _change_in_value(total, pct) if pct is not None else None,
+            "gainer": top["gainers"][0] if top["gainers"] else None,
+            "loser": top["losers"][0] if top["losers"] else None}
+
+
+def weekly_text(info: dict[str, Any]) -> tuple[str, list[str]]:
+    """Title and up to two short lines for the weekly notification."""
+    cur = info["currency"]
+    title = f"Your week: inventory {fmt_money(info['total'], cur)}"
+    if info["week"] is not None and abs(info["week"]) >= 0.01:
+        arrow = "▲" if info["week"] > 0 else "▼"
+        title += f"  {arrow} {fmt_money(abs(info['week']), cur)} ({info['week_pct']:+.1f}%)"
+    movers_line = []
+    if info["gainer"]:
+        g = info["gainer"]
+        movers_line.append(f"Up most: {g['name']} {g['pct']:+.0f}% (+{fmt_money(g['change'], cur)})")
+    if info["loser"]:
+        lo = info["loser"]
+        movers_line.append(f"Down most: {lo['name']} {lo['pct']:+.0f}% ({fmt_money(lo['change'], cur)})")
+    lines = [" · ".join(movers_line)] if movers_line else []
+    watch = info.get("watch") or {}
+    said = []
+    if watch.get("lows"):
+        said.append(f"{watch['lows']} at {'its' if watch['lows'] == 1 else 'their'} lowest for 30 days")
+    if watch.get("faller"):
+        name, change = watch["faller"]
+        said.append(f"{name} {change:+.0f}% this week")
+    lines.append(f"Watchlist: {' · '.join(said)}." if said
+                 else "Over the last 7 days, after fees. Open the dashboard for the details.")
+    return title, lines
 
 
 def notification_text(info: dict[str, Any]) -> tuple[str, list[str]]:
@@ -179,20 +234,25 @@ def mix(frame: pd.DataFrame, valuator, range_key: str = "90d") -> dict[str, Any]
     prices.index = pd.to_datetime(prices.index)
     today = pd.Timestamp(history.today())
     price_now = pd.Series({name: valuator.best_net.get(name) for name in per_item.index}, dtype="float64")
-    for name, price in price_now.dropna().items():
-        if price > 0:
-            prices.loc[today, name] = price            # today's bar uses today's live price
+    live = price_now[price_now > 0]
+    if not live.empty:                                  # today's bar uses today's live prices (in one go)
+        missing = live.index.difference(prices.columns)
+        if len(missing):
+            prices = prices.reindex(columns=prices.columns.append(missing))
+        if today not in prices.index:
+            prices.loc[today] = np.nan
+        prices.loc[today, live.index] = live.to_numpy()
     days_shown = pd.date_range(min(prices.index.min(), today), today, freq="D")
     prices = prices.sort_index().reindex(days_shown).ffill().bfill()
 
-    columns = {}
-    for name, item in per_item.iterrows():
-        price = price_now.get(name)
-        if name in prices.columns and pd.notna(price) and price > 0:
-            columns[name] = item["value"] * prices[name] / price
-        else:
-            columns[name] = pd.Series(item["value"], index=days_shown)
-    table = pd.DataFrame(columns, index=days_shown).T.groupby(per_item["group"]).sum().T
+    # Each item's value today, followed back through its own price; items with no price history (or
+    # no price now) stay level.
+    moving = [name for name in per_item.index if name in prices.columns and name in live.index]
+    scale = per_item.loc[moving, "value"] / live[moving]
+    table = prices[moving].mul(scale, axis=1).T.groupby(per_item.loc[moving, "group"]).sum().T         if moving else pd.DataFrame(index=days_shown)
+    level = per_item.drop(index=moving).groupby("group")["value"].sum()
+    for group, value in level.items():
+        table[group] = (table[group] if group in table.columns else 0.0) + value
     series = [{"key": key, "label": labels[key], "values": [round(float(v), 2) for v in table[key]]}
               for key, _label, _types in MIX_GROUPS if key in table.columns and table[key].sum() > 0]
     return {"groups": current, "history": {"labels": [d.strftime("%Y-%m-%d") for d in table.index], "series": series}}

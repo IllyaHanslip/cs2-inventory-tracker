@@ -68,6 +68,7 @@
     <button role="tab" id="tab-markets" aria-controls="panel-markets" data-tab="markets" data-shortcut="4">Market Comparison &amp; Best Deals</button>
     <button role="tab" id="tab-planner" aria-controls="panel-planner" data-tab="planner" data-shortcut="5">Sell Planner</button>
     <button role="tab" id="tab-pnl" aria-controls="panel-pnl" data-tab="pnl" data-shortcut="6">Profit &amp; Loss</button>
+    <button role="tab" id="tab-watchlist" aria-controls="panel-watchlist" data-tab="watchlist" data-shortcut="7">Watchlist <span class="tab-count" id="tab-watchlist-count"></span></button>
     <span class="tab-step" data-step="1" aria-hidden="true" title="Next tab (Shortcut: ])"><kbd class="kbd">]</kbd><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg></span>
   </nav>
 
@@ -242,6 +243,41 @@
       overshoots.</p>
   </section>
 
+  <section class="tab-panel" id="panel-watchlist" role="tabpanel" aria-labelledby="tab-watchlist" hidden>
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Watchlist</h2>
+        <p class="muted section-intro">Keep an eye on items you'd like to buy: ones you don't own yet, or more of something you do.
+          Each is priced on every market like your own items, its price history builds up day by day, and you're told when it's a
+          good time to buy - when what you'd pay drops 10% (or the amount you choose), hits its lowest for 30 days, or reaches a
+          price you set.</p>
+      </div>
+    </div>
+    <form class="card wl-add" id="wl-add" autocomplete="off">
+      <label class="wl-add-label" for="wl-name">Add an item</label>
+      <input class="input" id="wl-name" name="name" list="name-suggestions" maxlength="200" required
+        placeholder="Any CS2 item, e.g. AK-47 | Redline (Field-Tested)">
+      <button type="submit" class="btn btn-primary">Add to watchlist</button>
+      <button type="button" class="btn" id="wl-add-many" title="Paste a list, or import a CSV file">Add several…</button>
+    </form>
+    <p class="note wl-share" id="wl-share" hidden></p>
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Watching <span class="muted small" id="wl-count"></span></h2>
+        <div class="pnl-filters">
+          <input type="search" class="input" id="wl-search" placeholder="Search your watchlist…" aria-label="Search your watchlist" data-shortcut="/">
+          <a class="btn btn-small" id="wl-export" download title="Download your watchlist as a spreadsheet (CSV) - Add several reads it back in">Export CSV</a>
+        </div>
+      </div>
+      <div class="chips market-chips" id="wl-markets" role="group" aria-label="Buy on these markets"></div>
+      <div id="wl-table"></div>
+    </div>
+    <p class="note">"You'd pay" is the cheapest listing on the markets picked above (Steam: what it sold for on average), converted
+      to your currency. Alerts look at every market you use, and measure a drop or a 30-day low on one market compared with itself,
+      so a market dropping out or coming back can't set one off. Click a row for every market's price and the item's price history;
+      click any column heading to sort.</p>
+  </section>
+
   <section class="tab-panel" id="panel-markets" role="tabpanel" aria-labelledby="tab-markets" hidden>
     <div class="markets-top">
       <div class="card">
@@ -330,7 +366,8 @@
         <h2 class="card-title">Biggest movers <span class="muted small">after fees</span></h2>
         <div class="segmented" data-ref="moverWindow" role="group" aria-label="Movers over">
           <button type="button" data-window="change_24h">24 hours</button>
-          <button type="button" data-window="change_7w">7 weeks</button>
+          <button type="button" data-window="change_7d">7 days</button>
+          <button type="button" data-window="change_30d">30 days</button>
         </div>
       </div>
       <div class="movers" data-ref="movers"><p class="muted small">Loading…</p></div>
@@ -390,8 +427,9 @@
             <th data-sort="num" data-key="cheapest" title="What you'd receive on each market after its fees, best first">Best 3 to sell</th>
             <th class="num" data-sort="num" data-key="stickers">Stickers</th>
             <th class="num" data-sort="num" data-key="value" title="Price x quantity: what you'd receive after fees">Value</th>
-            <th class="num" data-sort="num" data-key="change_24h">24h</th>
-            <th class="num" data-sort="num" data-key="change_7w">7w</th>
+            <th class="num" data-sort="num" data-key="change_24h" title="How what you'd receive for one changed over 24 hours">24h</th>
+            <th class="num" data-sort="num" data-key="change_7d" title="How what you'd receive for one changed over 7 days">7d</th>
+            <th class="num" data-sort="num" data-key="change_30d" title="How what you'd receive for one changed over 30 days">30d</th>
             <th class="col-actions"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
@@ -461,6 +499,8 @@
       <p class="form-error" id="edit-error" role="alert" hidden></p>
     </div>
     <div class="dialog-actions">
+      <button type="button" class="btn" id="edit-add-many" hidden title="Paste a list, or import a CSV file">Add several…</button>
+      <span class="spacer"></span>
       <button type="button" class="btn" data-close>Cancel</button>
       <button type="submit" class="btn btn-primary">Save</button>
     </div>
@@ -523,6 +563,89 @@
         <legend>Price sources</legend>
         <div id="settings-markets"></div>
       </fieldset>
+      <fieldset class="prefs-field">
+        <legend>Updates &amp; notifications</legend>
+        <div class="pref-list">
+          <label class="pref-row">
+            <span class="pref-text">CSFloat starts with
+              <span class="pref-sub">when it can't get to every price in one go - then the next oldest, and so on, so
+                every price takes its turn</span></span>
+            <select class="input pref-control" name="per_item_order">
+              <option value="oldest">The oldest prices (overall)</option>
+              <option value="owned">Your own items</option>
+              <option value="watchlist">Your watchlist</option>
+            </select></label>
+          <label class="pref-row">
+            <span class="pref-text">CSFloat catch-up passes
+              <span class="pref-sub">after the daily update, for the prices it didn't get to</span></span>
+            <select class="input pref-control" name="catch_up_passes">
+              <option value="4">Up to 4 a day</option>
+              <option value="2">Up to 2 a day</option>
+              <option value="0">Off</option>
+            </select></label>
+          <label class="pref-row">
+            <span class="pref-text">A price stops counting after
+              <span class="pref-sub">without an update, while another market has a fresher one</span></span>
+            <select class="input pref-control" name="stale_days">
+              <option value="2">2 days</option><option value="3">3 days</option><option value="5">5 days</option><option value="7">7 days</option>
+            </select></label>
+          <div class="pref-row" id="autoupdate-row" hidden>
+            <span class="pref-text">Update while the app is closed
+              <span class="pref-sub" id="autoupdate-state">Checking…</span></span>
+            <span class="pref-control pref-pair">
+              <label class="switch" title="Update while the app is closed"><input type="checkbox" id="autoupdate-on" data-live>
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Update while the app is closed</span></label>
+              <span class="pref-from">from</span>
+              <input class="input time-input" type="time" id="autoupdate-time" data-live aria-label="When the daily update starts">
+            </span>
+          </div>
+          <div class="pref-row">
+            <span class="pref-text">Watch everything you own for a fall
+              <span class="pref-sub">told when one brings in the chosen % less than the best it reaches - as for a single item,
+                from its details</span></span>
+            <span class="pref-control pref-pair">
+              <label class="switch" title="Watch everything you own for a fall"><input type="checkbox" name="fall_all_on">
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Watch everything you own for a fall</span></label>
+              <select class="input" name="fall_all_pct" aria-label="How far below its best">
+                <option value="5">5% fall</option><option value="10">10% fall</option><option value="15">15% fall</option>
+                <option value="20">20% fall</option><option value="25">25% fall</option></select>
+            </span>
+          </div>
+          <div class="fall-all-min" id="fall-all-min" hidden>
+            <div class="min-row">
+              <span class="min-label">Each worth at least</span>
+              <input type="range" class="min-slider" id="fall-all-slider" min="0" max="10" step="1" value="0" data-live
+                aria-label="The least an item must be worth to be watched">
+              <span class="money-input"><input class="input" type="number" name="fall_all_min" min="0" step="any" inputmode="decimal"
+                  aria-label="The least an item must be worth (exact amount)"><span class="money-sym" id="fall-all-sym"></span></span>
+            </div>
+            <label class="check"><input type="checkbox" name="fall_all_every"> Every item, whatever it's worth (no minimum)</label>
+            <p class="hint" id="fall-all-count"></p>
+          </div>
+        </div>
+        <div class="notify-prefs">
+          <span class="prefs-label">Windows notifications</span>
+          <p class="hint notify-intro">Updates the app starts by itself say when they start and what they found - including
+            the daily update while the app is closed, if that's on (above). Price alerts pop up after any price refresh.</p>
+          <div class="check-row"><label class="check"><input type="checkbox" name="notify_started"> When an automatic update starts</label></div>
+          <div class="check-row"><label class="check"><input type="checkbox" name="notify_done"> When it's done: today's change and the biggest movers</label></div>
+          <div class="check-row"><label class="check"><input type="checkbox" name="notify_weekly"> A weekly summary, on</label>
+            <select class="input select-small" name="weekly_day" aria-label="Weekly summary day">
+              <option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option>
+              <option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option>
+              <option value="6">Sunday</option></select></div>
+          <div class="check-row"><label class="check"><input type="checkbox" name="notify_alerts"> Price alerts: your price targets, watching to sell or for a fall, and the Watchlist</label></div>
+          <div class="check-row"><label class="check"><input type="checkbox" name="quiet"> Quiet hours, from</label>
+            <input class="input select-small" type="time" name="quiet_from" aria-label="Quiet from"> <span>to</span>
+            <input class="input select-small" type="time" name="quiet_to" aria-label="Quiet until"></div>
+          <p class="hint">Nothing pops up in quiet hours; price alerts that go off then wait under the bell, and the weekly
+            summary comes with the next update after them.</p>
+        </div>
+      </fieldset>
+      <fieldset class="data-field" id="settings-data-field" hidden>
+        <legend>Your data</legend>
+        <div id="settings-data"></div>
+      </fieldset>
       <fieldset class="fees-field">
         <legend>Selling &amp; cash-out fees</legend>
         <p class="hint" id="fees-intro"></p>
@@ -574,6 +697,34 @@
     </div>
   </form>
 </dialog>
+<dialog id="bulk-dialog" class="dialog dialog-wide" aria-labelledby="bulk-title">
+  <div class="dialog-head"><h2 id="bulk-title">Add several items</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
+  <div class="dialog-body">
+    <div id="bulk-enter">
+      <div class="bulk-format" id="bulk-format"></div>
+      <textarea class="input bulk-text" id="bulk-text" rows="10" spellcheck="false" aria-label="Items, one per line"></textarea>
+      <p class="hint" id="bulk-help"></p>
+      <div class="bulk-tools">
+        <label class="btn btn-small">Import a CSV file… <input type="file" id="bulk-file" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+        <span class="muted small" id="bulk-file-name"></span>
+        <span class="spacer"></span>
+        <label class="field-inline" id="bulk-where-field">Put them in <select class="input" id="bulk-where"></select></label>
+      </div>
+    </div>
+    <div id="bulk-review" hidden>
+      <p class="bulk-summary" id="bulk-summary"></p>
+      <div class="table-scroll"><table class="data bulk-table"><thead id="bulk-head"></thead><tbody id="bulk-rows"></tbody></table></div>
+    </div>
+    <p class="form-error" id="bulk-error" role="alert" hidden></p>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" class="btn" id="bulk-back" hidden>Back</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn" data-close>Cancel</button>
+    <button type="button" class="btn btn-primary" id="bulk-next">Check the list</button>
+  </div>
+</dialog>
+
 <dialog id="pnl-dialog" class="dialog dialog-small" aria-labelledby="pnl-title">
   <form id="pnl-form" novalidate>
     <div class="dialog-head"><h2 id="pnl-title">Record a sale</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>

@@ -100,6 +100,9 @@ class Config:
     CSFLOAT_MIN_INTERVAL = max(0.5, _float("CSFLOAT_MIN_INTERVAL", 1.5))
     STEAM_INVENTORY_MIN_INTERVAL = 5.0
     PRICE_TTL_HOURS = _float("PRICE_TTL_HOURS", 12)  # CSFloat (asked one item at a time) re-fetches after this
+    # A market's price not updated for this many days doesn't set an item's value while another market
+    # has a fresher one (CSFloat answers only part of the list per run, so some of its prices age).
+    STALE_PRICE_DAYS = max(1.0, _float("STALE_PRICE_DAYS", 3))
     # Selling many of one item: each market is assumed to take about what it sells in this many days.
     BULK_SELL_DAYS = max(1, _int("BULK_SELL_DAYS", 30))
 

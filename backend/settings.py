@@ -24,7 +24,33 @@ EDITABLE_KEYS = (
     "sticker_evidence",
     "selling_fees",
     "cash_only",
+    "per_item_order",
+    "catch_up_passes",
+    "stale_days",
+    "backups_keep",
+    "notifications",
+    "daily_update_time",
+    "fall_all",
 )
+# Which items a market asked one at a time (CSFloat) gets to first, when it can't get to them all.
+PER_ITEM_ORDERS = ("oldest", "owned", "watchlist")
+CATCH_UP_PASSES = (0, 2, 4)
+STALE_DAYS = (2, 3, 5, 7)
+BACKUPS_KEEP = (7, 14, 30)
+NOTIFICATION_KINDS = ("started", "done", "weekly", "alerts")
+NOTIFICATION_DEFAULTS = {"started": True, "done": True, "weekly": True, "alerts": True, "weekly_day": 6,
+                         "quiet": False, "quiet_from": "23:00", "quiet_to": "08:00"}
+# "Watch everything you own for a fall": on or off, each item worth at least min (None: every item),
+# told when it falls pct % below the best it reaches (see alerts.sync_auto_falls).
+FALL_ALL_DEFAULTS = {"on": False, "min": 100.0, "pct": 15}
+FALL_ALL_MAX = 10_000_000
+_TIME = r"([01]\d|2[0-3]):[0-5]\d"
+
+
+def _clock(text: Any) -> str:
+    """'12:00' from '12:00' (or the .env value if it isn't a time)."""
+    text = str(text or "").strip()
+    return text if re.fullmatch(_TIME, text) else "12:00"
 
 
 def _defaults() -> dict[str, Any]:
@@ -42,6 +68,13 @@ def _defaults() -> dict[str, Any]:
         # "Values from": False = all markets (Steam Wallet money counts), True = only markets
         # whose money you can withdraw set prices and values.
         "cash_only": False,
+        "per_item_order": "oldest",
+        "catch_up_passes": 4,
+        "stale_days": int(Config.STALE_PRICE_DAYS) if int(Config.STALE_PRICE_DAYS) in STALE_DAYS else 3,
+        "backups_keep": 7,
+        "notifications": dict(NOTIFICATION_DEFAULTS),
+        "daily_update_time": _clock(Config.DAILY_UPDATE_TIME),   # when the update while the app is closed starts
+        "fall_all": dict(FALL_ALL_DEFAULTS),
     }
 
 
@@ -61,11 +94,20 @@ def set_value(key: str, value: Any) -> None:
     )
 
 
-def get_all() -> dict[str, Any]:
+def stored() -> dict[str, Any]:
+    """Everything saved in the settings table (the app's notes too, such as when it last synced),
+    in one query."""
+    return {row["key"]: json.loads(row["value"]) for row in db.query("SELECT key, value FROM settings")}
+
+
+def get_all(saved: dict[str, Any] | None = None) -> dict[str, Any]:
     values = _defaults()
-    for row in db.query("SELECT key, value FROM settings"):
-        if row["key"] in values:
-            values[row["key"]] = json.loads(row["value"])
+    for key, value in (stored() if saved is None else saved).items():
+        if key in values:
+            values[key] = value
+    # (Choices added in later versions: anything not saved yet keeps its default.)
+    values["notifications"] = {**NOTIFICATION_DEFAULTS, **(values.get("notifications") or {})}
+    values["fall_all"] = {**FALL_ALL_DEFAULTS, **(values.get("fall_all") or {})}
     return values
 
 
@@ -96,6 +138,60 @@ def _as_rate(value: Any, label: str) -> float:
     if not 0 <= rate <= 1:
         raise ValueError(f"{label} must be between 0 % and 100 %")
     return round(rate, 4)
+
+
+def _notifications(value: Any) -> dict[str, Any]:
+    """Which Windows notifications to show, the weekly summary's day, and quiet hours."""
+    if not isinstance(value, dict):
+        raise ValueError("Notifications must be a set of choices.")
+    out = {**get_all()["notifications"]}
+    for kind in (*NOTIFICATION_KINDS, "quiet"):
+        if kind in value:
+            if not isinstance(value[kind], bool):
+                raise ValueError(f"Notifications: {kind} must be on or off.")
+            out[kind] = value[kind]
+    if "weekly_day" in value:
+        day = value["weekly_day"]
+        if isinstance(day, bool) or day not in range(7):
+            raise ValueError("Choose a day of the week for the weekly summary.")
+        out["weekly_day"] = int(day)
+    for edge in ("quiet_from", "quiet_to"):
+        if edge in value:
+            text = str(value[edge] or "")
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text):
+                raise ValueError("Quiet hours need times such as 23:00 and 08:00.")
+            out[edge] = text
+    return out
+
+
+def _fall_all(value: Any) -> dict[str, Any]:
+    """Watching everything you own for a fall: on or off, the least an item must be worth (None:
+    every item), and the % fall."""
+    from .alerts import FALLS
+
+    if not isinstance(value, dict):
+        raise ValueError("Watching everything for a fall must be a set of choices.")
+    out = {**get_all()["fall_all"]}
+    if "on" in value:
+        if not isinstance(value["on"], bool):
+            raise ValueError("Watching everything for a fall must be on or off.")
+        out["on"] = value["on"]
+    if "min" in value:
+        least = value["min"]
+        if least is not None:
+            try:
+                least = float(least)
+            except (TypeError, ValueError):
+                raise ValueError("The least an item must be worth should be a number (or every item).") from None
+            if isinstance(value["min"], bool) or not 0 <= least <= FALL_ALL_MAX:
+                raise ValueError("The least an item must be worth should be from 0 up.")
+            least = round(least, 2)
+        out["min"] = least
+    if "pct" in value:
+        if isinstance(value["pct"], bool) or value["pct"] not in FALLS:
+            raise ValueError(f"Choose a fall of {', '.join(f'{f} %' for f in FALLS)}.")
+        out["pct"] = int(value["pct"])
+    return out
 
 
 def validate(changes: dict[str, Any], *, known_currencies: set[str] | None = None) -> dict[str, Any]:
@@ -139,6 +235,24 @@ def validate(changes: dict[str, Any], *, known_currencies: set[str] | None = Non
             from .fees import validate as validate_fees
 
             clean[key] = validate_fees(value)
+        elif key == "per_item_order":
+            if value not in PER_ITEM_ORDERS:
+                raise ValueError("Choose which items CSFloat gets to first: oldest prices, your items, or the watchlist.")
+            clean[key] = value
+        elif key in ("catch_up_passes", "stale_days", "backups_keep"):
+            choices = {"catch_up_passes": CATCH_UP_PASSES, "stale_days": STALE_DAYS, "backups_keep": BACKUPS_KEEP}[key]
+            if isinstance(value, bool) or value not in choices:
+                raise ValueError(f"{key.replace('_', ' ').capitalize()} must be one of {', '.join(map(str, choices))}.")
+            clean[key] = int(value)
+        elif key == "notifications":
+            clean[key] = _notifications(value)
+        elif key == "daily_update_time":
+            text = str(value or "").strip()
+            if not re.fullmatch(_TIME, text):
+                raise ValueError("The daily update needs a time such as 12:00.")
+            clean[key] = text
+        elif key == "fall_all":
+            clean[key] = _fall_all(value)
     merged = {**get_all(), **clean}
     if merged["sticker_rate_min"] > merged["sticker_rate_max"]:
         raise ValueError("The minimum sticker rate cannot be higher than the maximum")

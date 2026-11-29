@@ -162,10 +162,12 @@ export class MarketsView {
         const quote = row.prices[m.key];
         const ignored = row.ignored?.[m.key];
         if (!quote && ignored) {
-          const why = esc(`Ignored: ${asideText(ignored, currency)}`);
+          const old = ignored.reason === 'old';
+          const why = esc(`${old ? 'Out of date' : 'Ignored'}: ${asideText(ignored, currency)}`);
+          const word = old ? 'out of date' : 'ignored';
           const href = safeUrl(ignored.url);
-          const text = href ? `<a class="ignored-cell" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${why}">ignored</a>`
-            : `<span class="ignored-cell" title="${why}">ignored</span>`;
+          const text = href ? `<a class="ignored-cell" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${why}">${word}</a>`
+            : `<span class="ignored-cell" title="${why}">${word}</span>`;
           return `<td class="num price-cell" data-v="">${text}</td>`;
         }
         if (!quote) return '<td class="num price-cell" data-v=""><span class="muted" title="Not listed there right now">—</span></td>';

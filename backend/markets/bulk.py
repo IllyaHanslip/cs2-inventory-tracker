@@ -82,14 +82,21 @@ class BulkPriceList(MarketSource):
             self._check_age()
         return rows
 
-    def _check_age(self) -> None:
-        """Note it if the list hasn't changed for days (its publisher may have stopped updating it)."""
+    def published_days(self) -> int | None:
+        """Days since the list itself last changed (its Last-Modified), for lists the app asks "has it
+        changed?" about (CSGOTrader's Steam file): fetching an unchanged copy doesn't make it newer."""
         if not self.revalidate:
-            return
+            return None
         stamp = (cache.get_stale(f"{self._cache_key()}:validators") or {}).get("last_modified")
         try:
-            days = (datetime.now(timezone.utc) - parsedate_to_datetime(stamp)).days
+            return (datetime.now(timezone.utc) - parsedate_to_datetime(stamp)).days
         except (TypeError, ValueError):
+            return None
+
+    def _check_age(self) -> None:
+        """Note it if the list hasn't changed for days (its publisher may have stopped updating it)."""
+        days = self.published_days()
+        if days is None:
             return
         if days >= self.STALE_DAYS:
             where = f" in {self.publisher}" if self.publisher else ""

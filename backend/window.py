@@ -21,7 +21,7 @@ from config import BASE_DIR
 # Loaded here, before start-up begins on its own thread, so the window never waits on a module that
 # start-up is in the middle of loading.
 from . import db
-from .jobs import jobs
+from .jobs import current_job, jobs
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ def _ago(iso: str | None) -> str | None:
 
 def status_line() -> str:
     """What the app is doing: a running job and its progress, else when prices were last updated."""
-    job = jobs.status()
+    job = current_job()             # this app's own, or the scheduled update working in the background
     if job and job["status"] == "running":
         working = [s for s in job.get("steps") or [] if not s["finished"] and s["total"]]
         if working:

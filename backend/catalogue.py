@@ -41,7 +41,7 @@ _PHASE_RE = re.compile(r"^((?:Gamma )?Doppler) \([^)]*\)$")
 
 _fetch_lock = threading.Lock()
 _retry_at = 0.0
-_memo: tuple[Any, list[tuple[str, str]]] | None = None
+_memo: tuple[Any, list[tuple[str, str]], dict[str, set[str]]] | None = None
 _meta_memo: tuple[Any, dict] | None = None
 
 
@@ -184,8 +184,22 @@ def known_names(allow_fetch: bool = True) -> list[tuple[str, str]]:
     for key in keys[1:]:
         names.update(dict.fromkeys(row[0] for row in cache.get_stale(key) or [] if row and row[0]))
     entries = [(name.casefold(), name) for name in names]
-    _memo = (version, entries)
+    index: dict[str, set[str]] = {}
+    for lower, name in entries:
+        index.setdefault(lower, set()).add(name)
+    _memo = (version, entries, index)
     return entries
+
+
+def _index() -> dict[str, set[str]]:
+    """Every known name by its lower-case form (built with known_names, so never out of step)."""
+    known_names(allow_fetch=False)
+    return _memo[2] if _memo is not None else {}
+
+
+def is_known(name: str) -> bool:
+    """Whether this is exactly a known item's name."""
+    return name in _index().get(name.casefold(), ())
 
 
 def canonical(name: str) -> str:
@@ -195,10 +209,25 @@ def canonical(name: str) -> str:
     kept as typed. Never downloads anything."""
     if not name:
         return name
-    matches = {known for lower, known in known_names(allow_fetch=False) if lower == name.casefold()}
+    matches = _index().get(name.casefold(), set())
     if name in matches or len(matches) != 1:
         return name
     return next(iter(matches))
+
+
+def closest(name: str, limit: int = 3) -> list[str]:
+    """Names to suggest for one the app doesn't know: ones containing every word typed, else the
+    closest spellings (a typo, a missing letter) among names starting the same way."""
+    import difflib
+
+    found = search(name, limit=limit, allow_fetch=False)
+    if found:
+        return found
+    lower = name.casefold().strip()
+    if len(lower) < 3:
+        return []
+    pool = {low: known for low, known in known_names(allow_fetch=False) if low[:2] == lower[:2]}
+    return [pool[m] for m in difflib.get_close_matches(lower, list(pool), n=limit, cutoff=0.75)]
 
 
 def _wear_split(lower: str) -> tuple[str, int]:

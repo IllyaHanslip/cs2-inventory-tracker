@@ -449,7 +449,7 @@ export class PlannerView {
     const body = this.el.table.querySelector('tbody');
     body.innerHTML = d.steps.map((s, i) => `<tr class="row" data-i="${i}" data-view="${esc(s.name)}" tabindex="0" title="Show details">
         <td>${thumbHtml({ icon: s.icon, category: 'other' })}</td>
-        <td data-v="${esc(s.name)}"><div class="item-name">${esc(s.name)}</div></td>
+        <td data-v="${esc(s.name)}"><div class="item-name">${esc(s.name)}${s.high30 ? ` <span class="badge badge-high" title="What one brings in on ${esc(s.high30.label)} now is more than on any of the last ${s.high30.days} days (that market compared with itself): a good time to sell">30-day high</span>` : ''}</div></td>
         <td class="num strong" data-v="${s.units}">${number(s.units)}<div class="sub">of ${number(s.held)}</div></td>
         <td data-v="${esc(s.markets.map((m) => m.label).join(', '))}">${s.markets.map((m) => `${number(m.units)} on ${marketLink(m.label, m.url)}
           <span class="muted small">at ${money(m.net, cur)}${m.wallet ? ` · ${esc(noCashLabel(m.market, true))}` : ''}</span>`).join('<br>')}</td>

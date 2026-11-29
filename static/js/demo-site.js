@@ -177,7 +177,7 @@ async function demoWrite(path, body = {}) {
     }
     return { result: { id: Number(match[1]), action: body.action }, pending: (await pendingChanges()).changes.length, undo: token };
   }
-  if (path.startsWith('/alerts')) {
+  if (path.startsWith('/alerts') || path.startsWith('/watches') || path.startsWith('/falls')) {
     throw new DemoError('Price alerts can\'t be set in the read-only demo - in the app you\'re told (here and with a Windows notification) when an item reaches your price.');
   }
   throw new DemoError('This is a read-only demo with made-up items. Download the app from GitHub to try it with your own inventory.');
@@ -199,6 +199,12 @@ export async function demoApi(path, { method = 'GET', params = {}, body } = {}) 
     return demo.alertsSeen ? { ...data, unseen: 0, alerts: data.alerts.map((a) => ({ ...a, seen: true })) } : data;
   }
   if (path === '/jobs/current') return { job: null };
+  if (path === '/autoupdate') return { supported: false, on: false };   // (the app's own, on Windows)
+  if (path === '/falls/values') return load('fall-values.json');
+  if (path === '/alerts/history') {
+    const data = await load('alert-history.json');
+    return params.name ? { ...data, entries: data.entries.filter((e) => e.name === params.name) } : data;
+  }
   if (path === '/names') return { names: [] };
   if (path === '/changes') return pendingChanges();
   if (path === '/ledger') return loadState('ledger.json');
@@ -226,8 +232,10 @@ export async function demoApi(path, { method = 'GET', params = {}, body } = {}) 
   if (path === '/quotes') return loadState(`quotes-${Number(params.item)}.json`);
   if (path === '/history/item') {
     const index = await loadState('item-index.json');
-    return load(`item-history-${index[params.name]}-${range}.json`);
+    const key = params.side === 'buy' ? `buy:${params.name}` : params.name;
+    return load(`item-history-${index[key]}-${range}.json`);
   }
+  if (path === '/watchlist') return load('watchlist.json');
   if (path === '/sell-candidates') return loadState('sell-candidates.json');   // the planner plans in the page
   throw new DemoError('That part of the app needs the real thing - download it from GitHub.');
 }

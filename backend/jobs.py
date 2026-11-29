@@ -1,7 +1,9 @@
 """Background jobs (Steam sync, price refresh) and the daily snapshot scheduler."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -110,6 +112,11 @@ class JobManager:
         with self._lock:
             if self.busy():
                 raise JobBusy(f"'{self.current.label}' is still running. Wait for it to finish or cancel it.")
+            if background_update_running():   # not a second copy beside it: twice the requests, both writing
+                since = background_update_started()
+                raise JobBusy("The daily update is already running in the background"
+                              f"{f' (since {since:%H:%M})' if since else ''}. It usually takes 5 to 10 minutes: "
+                              "try again once it's done.")
             job = Job(kind, label)
             self.current = job
 
@@ -161,6 +168,12 @@ def sync_job(job: Job, steam_id: str) -> dict[str, Any]:
     return result
 
 
+def catch_up_job(job: Job) -> dict[str, Any]:
+    from .refresh import catch_up
+
+    return catch_up(job)
+
+
 def refresh_job(job: Job, force: bool = False) -> dict[str, Any]:
     from .refresh import refresh_prices
 
@@ -174,6 +187,14 @@ def daily_job(job: Job) -> dict[str, Any]:
     from .refresh import refresh_prices
 
     result: dict[str, Any] = {}
+    from . import backup
+
+    try:
+        job.update(message="Backing up your data…")
+        backup.daily()                         # today's copy, before anything changes (once a day)
+    except Exception as exc:  # noqa: BLE001 - never stop the update over this
+        log.exception("Couldn't back up the data")
+        job.warn(f"Couldn't back up your data today ({exc}). Everything else carries on as normal.")
     steam_id = settings.get("steam_id")
     if Config.AUTO_SYNC_STEAM and steam_id:
         from .steam_inventory import sync_inventory
@@ -200,12 +221,15 @@ def _now() -> datetime:
 
 
 def daily_update_start(now: datetime | None = None) -> datetime:
-    """The earliest the *automatic* (background) update may run today: DAILY_UPDATE_TIME (default
-    12:00), local time. Opening the dashboard updates straight away, whatever the time."""
+    """The earliest the *automatic* (background) update may run today: the time in Settings (from
+    DAILY_UPDATE_TIME in .env until it's set there; default 12:00), local time. Opening the
+    dashboard updates straight away, whatever the time."""
+    from . import settings
+
     now = now or _now()
     try:
-        at = datetime.strptime(Config.DAILY_UPDATE_TIME.strip(), "%H:%M").time()
-    except ValueError:
+        at = datetime.strptime(settings.get_all()["daily_update_time"], "%H:%M").time()
+    except (ValueError, TypeError):
         at = clock_time(12, 0)
     return datetime.combine(now.date(), at)
 
@@ -232,18 +256,22 @@ def daily_update_due(now: datetime | None = None, automatic: bool = False) -> bo
 
 
 def scheduled_action(now: datetime | None = None) -> tuple[str, str] | None:
-    """What the open dashboard's hourly check should start: ("daily", why), ("refresh", why) or None.
-    The dashboard updates whenever it's open (no 12:00 rule): the daily update if today's hasn't
-    happened yet, then a refresh when prices are over 12 hours old, plus one-off catch-ups."""
+    """What the open dashboard's hourly check should start: ("daily", why), ("refresh", why),
+    ("catchup", why) or None. The dashboard updates whenever it's open (no 12:00 rule): the daily
+    update if today's hasn't happened yet, then a refresh when prices are over 12 hours old, plus
+    one-off catch-ups, then CSFloat's later passes for the prices it didn't get to."""
     from . import db
-    from .refresh import refresh_reasons
+    from .refresh import catch_up_due, refresh_reasons
 
     if db.query_one("SELECT 1 FROM items LIMIT 1") is None or jobs.busy() or background_update_running():
         return None
     if daily_update_due(now):
         return "daily", "the daily update is due"
     reasons = refresh_reasons()
-    return ("refresh", "; ".join(reasons)) if reasons else None
+    if reasons:
+        return "refresh", "; ".join(reasons)
+    behind = catch_up_due()
+    return ("catchup", behind) if behind else None
 
 
 def seconds_to_next_hour(now: datetime | None = None) -> float:
@@ -253,20 +281,103 @@ def seconds_to_next_hour(now: datetime | None = None) -> float:
     return max((following - now).total_seconds(), 30.0)
 
 
-UPDATE_MARKER_MAX_AGE = 2 * 3600   # a marker older than this is left over from a crash
+MARKER_BEAT_SECONDS = 3    # how often the background update writes its progress to its marker (see db.background_writing)
+BACKGROUND_LABEL = "Daily update (in the background)"
+CATCH_UP_LABEL = "CSFloat catch-up"
+BACKGROUND_RESULT_SHOWN = 600   # seconds the dashboard can still pick up how a background update ended
 
 
 def _update_marker():
-    return Config.DATA_DIR / ".update-running"
+    from . import db
+
+    return Config.DATA_DIR / db.UPDATE_MARKER
 
 
 def background_update_running() -> bool:
     """True while ``app.py --update`` (the scheduled daily update) is working."""
-    marker = _update_marker()
+    from . import db
+
+    return db.background_writing()
+
+
+_last_marker: dict[str, Any] = {}
+
+
+def _read_marker() -> dict[str, Any]:
+    """What the background update wrote in its marker: when it started and how far it has got.
+    (If it's being rewritten just then, what it said a moment ago.)"""
+    global _last_marker
     try:
-        return time.time() - marker.stat().st_mtime < UPDATE_MARKER_MAX_AGE
+        info = json.loads(_update_marker().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _last_marker if background_update_running() else {}
+    if isinstance(info, (int, float)):         # written by an older version: just the start time
+        info = {"started": float(info)}
+    if not isinstance(info, dict):
+        return {}
+    _last_marker = info
+    return info
+
+
+def background_update_started() -> datetime | None:
+    """When the background update that's running now started (local time)."""
+    try:
+        return datetime.fromtimestamp(float(_read_marker()["started"]))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _write_marker(marker, started: float, job: Job | None) -> None:
+    state = job.to_dict() if job else {}
+    info = {"started": started, "label": job.label if job else BACKGROUND_LABEL, "kind": job.kind if job else "daily",
+            "job": {k: state.get(k) for k in ("message", "progress", "total", "steps")}}
+    temporary = marker.with_name(marker.name + ".new")
+    try:
+        temporary.write_text(json.dumps(info), encoding="utf-8")
+        os.replace(temporary, marker)          # whole, never half-written, for the dashboard reading it
     except OSError:
-        return False
+        try:
+            os.utime(marker)                   # (the dashboard happened to be reading it): still fresh
+        except OSError:
+            pass
+
+
+def _keep_marker_fresh(marker, started: float, job: Job, stop: threading.Event) -> None:
+    while not stop.wait(MARKER_BEAT_SECONDS):
+        _write_marker(marker, started, job)
+
+
+def background_job() -> dict[str, Any] | None:
+    """The background update (a process of its own) as the dashboard shows a job: while it's
+    working, how far it has got; for a few minutes after, how it ended. None otherwise."""
+    from . import settings
+
+    if background_update_running():
+        info = _read_marker()
+        state = info.get("job") or {}
+        started = info.get("started")
+        return {"id": f"background-{int(started or 0)}", "kind": info.get("kind") or "daily",
+                "label": info.get("label") or BACKGROUND_LABEL,
+                "status": "running", "message": state.get("message") or "Starting…",
+                "progress": state.get("progress") or 0, "total": state.get("total") or 0,
+                "steps": state.get("steps") or [], "started_at": started, "finished_at": None,
+                "error": None, "result": None, "warnings": [], "background": True}
+    last = settings.get("background_update_result")
+    if isinstance(last, dict) and time.time() - (last.get("finished_at") or 0) < BACKGROUND_RESULT_SHOWN:
+        return last
+    return None
+
+
+def current_job() -> dict[str, Any] | None:
+    """The job the dashboard should show: its own while one is running, else the background
+    update's (running, or just finished), else its own last one - whichever is newest."""
+    own = jobs.status()
+    if own and own["status"] == "running":
+        return own
+    background = background_job()
+    if background and (own is None or (background["finished_at"] or float("inf")) >= (own["finished_at"] or 0)):
+        return background
+    return own
 
 
 def background_update() -> dict[str, Any]:
@@ -274,28 +385,87 @@ def background_update() -> dict[str, Any]:
     scheduled task from scripts/install-daily-update.ps1). Runs only when it's due: not before
     DAILY_UPDATE_TIME, not if today's update already happened (e.g. you opened the dashboard), and
     again next hour if the markets couldn't be reached. Checking uses no internet at all."""
-    from . import db, images
+    from . import db, images, notify
 
     if db.query_one("SELECT 1 FROM items LIMIT 1") is None:
         return {"skipped": "no items yet"}
+    notify.footer = notify.BACKGROUND_FOOTER     # (its notifications say how to stop them)
     now = _now()
     start = daily_update_start(now)
     if now < start:
         return {"skipped": f"it's before {start:%H:%M}, when the daily update starts"}
+    catching_up = False
     if not daily_update_due(now, automatic=True):
-        return {"skipped": "today's daily update is already done"}
+        from .refresh import catch_up_due
+
+        if not catch_up_due():
+            return {"skipped": "today's daily update is already done"}
+        catching_up = True                     # CSFloat's later pass for the prices it didn't get to
     marker = _update_marker()
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(str(time.time()), encoding="utf-8")
+    started = time.time()
+    if catching_up:
+        return _background_catch_up(marker, started)
+    job = Job("daily", BACKGROUND_LABEL)
+    _write_marker(marker, started, job)
+    stop = threading.Event()
+    threading.Thread(target=_keep_marker_fresh, args=(marker, started, job, stop), name="update-marker",
+                     daemon=True).start()
     try:
         _notify_start("daily")
-        images.backfill()
-        job = Job("daily", "Daily update")
-        result = daily_job(job)
+        try:
+            images.backfill()
+            result = daily_job(job)
+        except Exception as exc:
+            job.status, job.error = "error", str(exc) or exc.__class__.__name__
+            _notify_failed(exc)
+            raise
+        job.status = "done"
         _notify_update(result["complete"])
         return {"ran": "daily update", "complete": result["complete"], "result": result, "warnings": job.warnings}
     finally:
+        stop.set()
+        _save_background_result(started, job)
         marker.unlink(missing_ok=True)
+
+
+def _background_catch_up(marker, started: float) -> dict[str, Any]:
+    """CSFloat's catch-up pass from the scheduled task: shown in an open dashboard like the daily
+    update, but no notifications (it happens a few times a day and is routine)."""
+    from .refresh import catch_up
+
+    job = Job("catchup", f"{CATCH_UP_LABEL} (in the background)")
+    _write_marker(marker, started, job)
+    stop = threading.Event()
+    threading.Thread(target=_keep_marker_fresh, args=(marker, started, job, stop), name="update-marker",
+                     daemon=True).start()
+    try:
+        try:
+            result = catch_up(job)
+        except Exception as exc:
+            job.status, job.error = "error", str(exc) or exc.__class__.__name__
+            raise
+        job.status = "done"
+        return {"ran": "CSFloat catch-up", "complete": True, "result": result, "warnings": job.warnings}
+    finally:
+        stop.set()
+        _save_background_result(started, job)
+        marker.unlink(missing_ok=True)
+
+
+def _save_background_result(started: float, job: Job) -> None:
+    """How the background update ended, for an open dashboard to show (see background_job)."""
+    from . import settings
+
+    try:
+        settings.set_value("background_update_result", {
+            "id": f"background-{int(started)}", "kind": job.kind, "label": job.label,
+            "status": "error" if job.status == "error" else "done", "message": "Finished",
+            "progress": job.progress, "total": job.total, "steps": [], "started_at": started,
+            "finished_at": time.time(), "error": job.error, "result": None, "warnings": list(job.warnings),
+            "background": True})
+    except Exception:  # noqa: BLE001 - never stop the update over this
+        log.exception("Couldn't save how the background update ended")
 
 
 def _notify_start(kind: str) -> None:
@@ -310,7 +480,7 @@ def _notify_start(kind: str) -> None:
                 what += ", and re-reading your Steam inventory"
         else:
             title, what = "Refreshing your CS2 prices", "the latest prices and exchange rates"
-        notify.toast(title, [f"Getting {what}.", "You'll get another notification when it's done."])
+        notify.toast(title, [f"Getting {what}.", "You'll get another notification when it's done."], kind="started")
     except Exception:  # noqa: BLE001 - a notification must never stop the update
         log.exception("Couldn't show the update notification")
 
@@ -320,7 +490,13 @@ def automatic(kind: str, fn: Callable[..., dict[str, Any]]) -> Callable[..., dic
     starts and when it's done, as the scheduled background update gives."""
     def run(job: Job, *args, **kwargs) -> dict[str, Any]:
         _notify_start(kind)
-        result = fn(job, *args, **kwargs)
+        try:
+            result = fn(job, *args, **kwargs)
+        except CancelledError:
+            raise
+        except Exception as exc:
+            _notify_failed(exc)
+            raise
         if not job.cancelled:
             _notify_update(bool((result or {}).get("complete", True)))
         return result
@@ -344,9 +520,61 @@ def _notify_update(complete: bool) -> None:
             when = f"at {following:%H}:00" if following.date() == _now().date() else "tomorrow"
             title = "Couldn't update your CS2 inventory"
             lines = [f"The markets couldn't be reached (is the internet down?). Trying again {when}."]
-        notify.toast(title, lines)
+        notify.toast(title, lines, kind="done")
     except Exception:  # noqa: BLE001 - a notification must never break the update
         log.exception("Couldn't prepare the update notification")
+    if complete:
+        _notify_weekly()
+
+
+def weekly_due(today=None) -> bool:
+    """Whether the weekly summary should go out: once a week, with the first complete update on or
+    after its day (Sunday unless chosen otherwise; Monday's, say, if the PC was off that Sunday).
+    The very first one waits for that day."""
+    from . import settings
+
+    today = today or _now().date()
+    last = settings.get("last_weekly_summary")
+    if not last:
+        settings.set_value("last_weekly_summary", today.isoformat())
+        return False
+    day = settings.get_all()["notifications"]["weekly_day"]
+    latest = today - timedelta(days=(today.weekday() - day) % 7)
+    return last < latest.isoformat()
+
+
+def _notify_weekly() -> None:
+    """A Windows notification once a week: how the week went (see insights.weekly_summary)."""
+    from . import insights, notify, portfolio, settings
+    from .valuation import Valuator
+
+    try:
+        # Switched off, or in quiet hours: not now (it goes with the next update outside them).
+        if not notify.allowed("weekly", _now()) or not weekly_due():
+            return
+        valuator = Valuator()
+        frame = portfolio.build_frame(valuator, "total")
+        summary = portfolio.summarize(frame, valuator, "total")
+        title, lines = insights.weekly_text(insights.weekly_summary(frame, summary, valuator))
+        notify.toast(title, lines, kind="weekly")
+        settings.set_value("last_weekly_summary", _now().date().isoformat())
+    except Exception:  # noqa: BLE001 - a notification must never break the update
+        log.exception("Couldn't prepare the weekly summary")
+
+
+def _notify_failed(error: BaseException) -> None:
+    """A Windows notification that an automatic update stopped partway, so the one saying it had
+    started isn't left without an answer. (Not when the app is closing: that's why it stopped.)"""
+    from . import notify
+
+    if SHUTDOWN.is_set():
+        return
+    try:
+        reason = (str(error).strip() or error.__class__.__name__)[:140]
+        notify.toast("Couldn't finish updating your CS2 inventory",
+                     [f"It stopped partway: {reason}", "It tries again later, or press Refresh in the dashboard."], kind="done")
+    except Exception:  # noqa: BLE001 - a notification must never break anything
+        log.exception("Couldn't show the update notification")
 
 
 def find_pictures_now(timeout: float) -> None:
@@ -395,9 +623,12 @@ def start_scheduler() -> None:
                 action = scheduled_action()
                 if action:
                     kind, why = action
-                    log.info("Starting the %s: %s", "daily update" if kind == "daily" else "price refresh", why)
+                    log.info("Starting the %s: %s", {"daily": "daily update", "catchup": "CSFloat catch-up"}.get(
+                        kind, "price refresh"), why)
                     if kind == "daily":
                         jobs.start("daily", "Daily update", automatic("daily", daily_job))
+                    elif kind == "catchup":            # quietly: no notifications for these
+                        jobs.start("catchup", CATCH_UP_LABEL, catch_up_job)
                     else:
                         jobs.start("refresh", "Price refresh", automatic("refresh", refresh_job))
             except JobBusy:

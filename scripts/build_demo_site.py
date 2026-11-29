@@ -100,6 +100,18 @@ def answers(client, item_index: dict[str, int], switch_only: bool = False) -> di
     for item in items:
         save(f"quotes-{item['id']}.json", get(f"/api/quotes?name={quote(item['market_hash_name'])}&item={item['id']}"))
     save("sell-candidates.json", get("/api/sell-candidates"))   # the Sell Planner plans in the page
+    watched = get("/api/watchlist")
+    save("watchlist.json", watched)
+    files["export-watchlist.csv"] = client.get("/api/watchlist.csv").get_data()
+    save("alert-history.json", get("/api/alerts/history"))
+    save("fall-values.json", get("/api/falls/values"))
+    for entry in watched["items"]:                              # each one's buying-price history
+        key = f"buy:{entry['name']}"
+        if key not in item_index:
+            item_index[key] = len(item_index)
+        for range_key in RANGES:
+            save(f"item-history-{item_index[key]}-{range_key}.json",
+                 get(f"/api/history/item?name={quote(entry['name'])}&range={range_key}&side=buy"))
     return files
 
 

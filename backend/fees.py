@@ -55,12 +55,13 @@ def profile(market: str, overrides: dict[str, Any] | None = None) -> dict[str, A
 
 
 def breakdown(market: str, price: float | None, overrides: dict[str, Any] | None = None,
-              to_eur: float | None = None) -> dict[str, Any] | None:
+              to_eur: float | None = None, known: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Step by step: selling at ``price`` on ``market``, then withdrawing the money.
-    ``to_eur`` converts 1 unit of the price's currency to EUR (for Skinport's €1,000 tier)."""
+    ``to_eur`` converts 1 unit of the price's currency to EUR (for Skinport's €1,000 tier);
+    ``known``: the market's profile, if already looked up (it's the same for every item)."""
     if price is None or price <= 0:
         return None
-    p = profile(market, overrides)
+    p = known or profile(market, overrides)
     if p["mode"] == "on_top":
         received = price / (1 + p["sale"])
         received = max(min(received, price - 0.02), 0.0)  # each of Steam's two fees is at least 1p/1c

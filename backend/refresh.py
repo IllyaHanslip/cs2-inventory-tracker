@@ -22,22 +22,37 @@ log = logging.getLogger(__name__)
 NEVER_LISTED = {"Storage Unit"}
 
 
-def tracked_names() -> list[str]:
-    """Every item name we need a price for, including applied stickers/patches/charms."""
+def owned_names() -> set[str]:
+    """Every item name your own items need a price for: the items, their applied stickers, patches
+    and charms, and the sticker inside each Sticker Slab (shown in its details and used to check its
+    listings)."""
     names = {r["market_hash_name"] for r in db.query(
         "SELECT DISTINCT market_hash_name FROM items WHERE marketable = 1 OR source = 'manual'"
     )}
     names.update(applied_hash_name(r["kind"], r["name"]) for r in db.query("SELECT DISTINCT kind, name FROM item_stickers"))
-    # The sticker inside each Sticker Slab: shown in its detail view and used to sanity-check its listings.
     names.update(inner for n in list(names) if (inner := sticker_inside(n)))
-    return sorted(n for n in names if n and n not in NEVER_LISTED)
+    return {n for n in names if n and n not in NEVER_LISTED}
 
 
-def save_quotes(market: str, quotes: Iterable[Quote], *, manual: bool = False) -> None:
+def watched_names() -> set[str]:
+    """The Watchlist's items (and the sticker inside any slab on it)."""
+    names = {r["market_hash_name"] for r in db.query("SELECT market_hash_name FROM watchlist")}
+    names.update(inner for n in list(names) if (inner := sticker_inside(n)))
+    return {n for n in names if n and n not in NEVER_LISTED}
+
+
+def tracked_names() -> list[str]:
+    """Every item name we need a price for: your items' and the Watchlist's."""
+    return sorted(owned_names() | watched_names())
+
+
+def save_quotes(market: str, quotes: Iterable[Quote], *, manual: bool = False, fetched_at: str | None = None) -> None:
+    """Save a market's prices. ``fetched_at``: when they were really fetched, if not just now (prices
+    from a list saved earlier)."""
     quotes = list(quotes)
     if not quotes:
         return
-    now, day = db.utcnow_iso(), history.today()
+    now, day = fetched_at or db.utcnow_iso(), history.today()
     db.executemany(
         "INSERT INTO market_prices (market_hash_name, market, price, currency, volume, url, is_manual, fetched_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(market_hash_name, market) DO UPDATE SET "
@@ -50,6 +65,13 @@ def save_quotes(market: str, quotes: Iterable[Quote], *, manual: bool = False) -
         "ON CONFLICT(market_hash_name, market, snapshot_date) DO UPDATE SET price = excluded.price, "
         "currency = excluded.currency",
         [(q.market_hash_name, market, day, q.price, q.currency) for q in quotes],
+    )
+    # How many each market listed (or sold) that day, kept day by day (see db.py: daily_volumes).
+    db.executemany(
+        "INSERT INTO daily_volumes (market_hash_name, market, snapshot_date, volume) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(market_hash_name, market, snapshot_date) DO UPDATE SET volume = excluded.volume",
+        [(q.market_hash_name, market, day, int(q.volume)) for q in quotes
+         if not manual and isinstance(q.volume, (int, float)) and q.volume >= 0],
     )
     sold = [q for q in quotes if q.sold_price]
     if sold:
@@ -77,7 +99,11 @@ def price_from_saved_lists(names) -> int:
         if not source.bulk:
             continue
         quotes = source.saved_quotes(wanted)
-        save_quotes(key, quotes.values())
+        # Dated when that list was downloaded: an old list mustn't make its prices look fresh.
+        saved_at = cache.fetched_time(source._cache_key())
+        stamp = (datetime.fromtimestamp(saved_at, timezone.utc).replace(microsecond=0).isoformat()
+                 if saved_at else None)
+        save_quotes(key, quotes.values(), fetched_at=stamp)
         found += len(quotes)
     if "skinport" in enabled:
         skinport = SOURCES["skinport"]
@@ -87,13 +113,20 @@ def price_from_saved_lists(names) -> int:
 
 
 def save_sales(source: str, rows: list[tuple]) -> None:
-    """Store recent sale prices: rows of (name, price, currency, number of sales, period)."""
-    now = db.utcnow_iso()
+    """Store recent sale prices: rows of (name, price, currency, number of sales, period). Each day's
+    figures are kept too (sale_snapshots), for looking back later."""
+    now, day = db.utcnow_iso(), history.today()
     db.executemany(
         "INSERT INTO sale_prices (market_hash_name, source, price, currency, volume, period, fetched_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(market_hash_name, source) DO UPDATE SET price = excluded.price, "
         "currency = excluded.currency, volume = excluded.volume, period = excluded.period, fetched_at = excluded.fetched_at",
         [(name, source, price, currency, volume, period, now) for name, price, currency, volume, period in rows],
+    )
+    db.executemany(
+        "INSERT INTO sale_snapshots (market_hash_name, source, snapshot_date, price, currency, volume, period) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(market_hash_name, source, snapshot_date) DO UPDATE SET "
+        "price = excluded.price, currency = excluded.currency, volume = excluded.volume, period = excluded.period",
+        [(name, source, day, price, currency, volume, period) for name, price, currency, volume, period in rows],
     )
 
 
@@ -182,14 +215,32 @@ def rest_after_limit(market: str, wait: float | None = None) -> datetime:
 
 
 def _most_valuable_first(names: list[str]) -> list[str]:
-    """Items worth the most in all (by any market's price) first, so the first prices that come in
-    from a slow, per-item market are the ones that matter most; items with no price yet last."""
+    """Items worth the most in all (by any market's price) first; items with no price yet last."""
     from .valuation import Valuator
 
     best = Valuator().best_net
     held = {r["market_hash_name"]: r["n"] for r in db.query(
         "SELECT market_hash_name, SUM(quantity) AS n FROM items GROUP BY market_hash_name")}
     return sorted(names, key=lambda n: -(best.get(n) or 0) * (held.get(n) or 1))
+
+
+def _oldest_checked_first(market: str, names: list[str]) -> list[str]:
+    """For a market asked one item at a time that only answers part of the list before saying
+    "slow down" (CSFloat): the items it was asked about longest ago first, never-asked ones before
+    all, so every item takes its turn instead of the same ones being refreshed every run. Among
+    items last asked at the same time, the most valuable first."""
+    asked = {r["market_hash_name"]: r["checked_at"] for r in db.query(
+        "SELECT market_hash_name, checked_at FROM price_checks WHERE market = ?", (market,))}
+    rank = {name: i for i, name in enumerate(_most_valuable_first(names))}
+    # Settings can put your own items, or the Watchlist's, first (each still oldest price first).
+    order = settings.get_all()["per_item_order"]
+    if order == "owned":
+        first = owned_names()
+    elif order == "watchlist":
+        first = watched_names()
+    else:
+        first = None
+    return sorted(names, key=lambda n: (0 if first is None or n in first else 1, asked.get(n) or "", rank[n]))
 
 
 def local_time(when: datetime, now: datetime | None = None) -> str:
@@ -309,6 +360,80 @@ def _fetch_items(source: MarketSource, todo: list[str], job, counter: dict) -> t
     return found, None
 
 
+def _run_per_item(per_item: list[MarketSource], names: list[str], force: bool, job,
+                  found: dict[str, int], fresh: list[str], unreachable: list[str]) -> None:
+    """Ask each market that's asked one item at a time (CSFloat) about the items due, those it was
+    asked about longest ago first, side by side; rest a market that says "slow down". Fills in
+    ``found`` (prices per market), ``fresh`` and ``unreachable``."""
+    work = {s.key: _stale(s.key, _oldest_checked_first(s.key, names), force) for s in per_item}
+    counter = {"done": 0, "lock": threading.Lock(), "limited": set()}
+    job.update(progress=0, total=sum(len(todo) for todo in work.values()))
+    if not any(work.values()):
+        return
+    with ThreadPoolExecutor(max_workers=len(per_item)) as pool:  # one thread per market
+        futures = {s.key: pool.submit(_run_per_item_source, s, work[s.key], job, counter) for s in per_item}
+        for key, future in futures.items():
+            count, warning = future.result()
+            until = _after_run(key, key in counter["limited"], count, counter.get("waits", {}).get(key))
+            if until:
+                longer = "" if count >= GOOD_BATCH else " (longer each time it refuses early)"
+                warning = (f"{warning} It's left alone until {local_time(until)}{longer}, "
+                           "then the rest are fetched, those not updated for longest first.")
+            found[key] = count
+            if count:
+                fresh.append(key)
+            elif warning and work[key]:
+                unreachable.append(key)
+            if warning:
+                job.warn(warning)
+
+
+# CSFloat answers about 200 items a run, so one run a day leaves the rest days old. After the daily
+# update, later passes ask it about the items whose prices are over a day old - each once its own
+# wait is over (see _after_run), and only a few times a day.
+CATCH_UP_MARKET = "csfloat"
+CATCH_UP_AFTER_HOURS = 24
+CATCH_UP_RUNS_PER_DAY = 4
+
+
+def catch_up_due() -> str | None:
+    """Why CSFloat should be asked again today (None: no need, or not yet)."""
+    key = CATCH_UP_MARKET
+    if key not in settings.get_all()["enabled_markets"] or not SOURCES[key].available()[0] or resting_until(key):
+        return None
+    passes = settings.get_all()["catch_up_passes"]       # 0, 2 or 4 a day (Settings)
+    runs = settings.get("catch_up_runs") or {}
+    if not passes or (runs.get("date") == history.today() and runs.get("count", 0) >= passes):
+        return None
+    recent = {r["market_hash_name"] for r in db.query(
+        "SELECT market_hash_name FROM price_checks WHERE market = ? AND checked_at >= ?",
+        (key, db.iso_hours_ago(CATCH_UP_AFTER_HOURS)))}
+    behind = sum(1 for name in tracked_names() if name not in recent)
+    return f"{behind} CSFloat price{'s' if behind != 1 else ''} more than a day old" if behind else None
+
+
+def catch_up(job) -> dict[str, Any]:
+    """A CSFloat-only pass (see catch_up_due): the items it was asked about longest ago, then today's
+    figures saved again with the new prices. No other market is downloaded."""
+    today = history.today()
+    runs = settings.get("catch_up_runs") or {}
+    settings.set_value("catch_up_runs", {"date": today, "count": (runs.get("count", 0) if runs.get("date") == today else 0) + 1})
+    found: dict[str, int] = {}
+    fresh: list[str] = []
+    unreachable: list[str] = []
+    _note_attempt(CATCH_UP_MARKET)
+    _run_per_item([SOURCES[CATCH_UP_MARKET]], tracked_names(), False, job, found, fresh, unreachable)
+    snapshot = fired = None
+    if found.get(CATCH_UP_MARKET):
+        job.update(message="Saving today's snapshot…")
+        snapshot = history.take_snapshot()
+        fired = alerts.check()
+        alerts.notify_fired(fired)
+    job.update(message="CSFloat prices updated.")
+    return {"quotes": found, "snapshot": snapshot, "alerts": fired or [], "fresh": fresh,
+            "unreachable": unreachable, "complete": True}
+
+
 def refresh_prices(job, force: bool = False) -> dict[str, Any]:
     prefs = settings.get_all()
     job.update(message="Updating exchange rates…")
@@ -367,27 +492,7 @@ def refresh_prices(job, force: bool = False) -> dict[str, Any]:
     if "skinport" in prefs["enabled_markets"]:
         found["sales"] = refresh_sales(names, job)
 
-    ordered = _most_valuable_first(names) if per_item else names
-    work = {s.key: _stale(s.key, ordered, force) for s in per_item}
-    counter = {"done": 0, "lock": threading.Lock(), "limited": set()}
-    job.update(progress=0, total=sum(len(todo) for todo in work.values()))
-    if any(work.values()):
-        with ThreadPoolExecutor(max_workers=len(per_item)) as pool:  # one thread per market
-            futures = {s.key: pool.submit(_run_per_item_source, s, work[s.key], job, counter) for s in per_item}
-            for key, future in futures.items():
-                count, warning = future.result()
-                until = _after_run(key, key in counter["limited"], count, counter.get("waits", {}).get(key))
-                if until:
-                    longer = "" if count >= GOOD_BATCH else " (longer each time it refuses early)"
-                    warning = (f"{warning} It's left alone until {local_time(until)}{longer}, "
-                               "then the rest are fetched, most valuable first.")
-                found[key] = count
-                if count:
-                    fresh.append(key)
-                elif warning and work[key]:
-                    unreachable.append(key)
-                if warning:
-                    job.warn(warning)
+    _run_per_item(per_item, names, force, job, found, fresh, unreachable)
 
     # Items whose stickers are worth more than the skin: value them from CSFloat comparables
     # (not while CSFloat is resting: it's left alone completely).

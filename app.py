@@ -149,7 +149,8 @@ def _background_update(url: str) -> int:
     for warning in outcome.get("warnings", []):
         log.warning(warning)
     if outcome["complete"]:
-        log.info("Daily update done.")
+        ran = outcome.get("ran", "daily update")
+        log.info("%s done.", ran[:1].upper() + ran[1:])
     else:
         log.warning("Daily update couldn't reach the markets - it will be tried again next hour.")
     return 0

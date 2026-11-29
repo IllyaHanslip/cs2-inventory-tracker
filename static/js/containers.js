@@ -436,9 +436,10 @@ function changeRowHtml(c, units, currency) {
       ? `Back in your Steam inventory · ${unit}${counted}. It's still on that unit's list, so it's counted twice until you confirm`
       : `Back in your Steam inventory · ${unit} lists ${number(c.unit_holds)} of these, so they may have come out of it (counted twice until you choose)`;
     priceLabel = 'Paid';
-    choice = `<select class="input" aria-label="Where ${esc(c.name)} came from">
-      <option value="take_out:${c.container_id}" selected>Came out of ${unit}: take it off that list</option>
-      <option value="keep">Bought or received: keep the list as it is</option></select>`;
+    choice = `<select class="input" aria-label="Where ${esc(c.name)} came from"
+      title="Came out of ${unit}: take it off that unit's list. Bought or received: leave the unit's list as it is">
+      <option value="take_out:${c.container_id}" selected>Came out of ${unit}</option>
+      <option value="keep">Bought or received</option></select>`;
   } else {
     what = 'New in your Steam inventory · what did you pay? Optional: it goes on the Profit &amp; Loss tab';
     priceLabel = 'Paid';

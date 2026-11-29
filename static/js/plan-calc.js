@@ -69,7 +69,7 @@ export function prepare(data, rows, { markets, undercut, keep = new Set(), holdB
         .map((o) => ({ market: o.market, label: labels.get(o.market) || o.market, url: o.url, wallet: o.wallet,
           capacity: o.capacity, listPrice: o.prices[at][0], net: o.prices[at][1] }))
         .sort((a, b) => b.net - a.net);
-      entry = { key: row.lot, name: lot?.name || '', icon: lot?.icon || null,
+      entry = { key: row.lot, name: lot?.name || '', icon: lot?.icon || null, high30: lot?.high30 || null,
         weekly: (cashOnly ? lot?.weekly_cash : lot?.weekly) ?? null, options, ids: [], units: 0 };
       lots.set(row.lot, entry);
     }
@@ -141,7 +141,7 @@ export function choose(prepared, target) {
   for (const { lot, step, score } of chosen) {
     if (!steps.has(lot.key)) {
       steps.set(lot.key, { name: lot.name, ids: lot.ids, icon: lot.icon, units: 0, held: lot.units, proceeds: 0,
-        markets: new Map(), score, weekly: lot.weekly, first: lot.first });
+        markets: new Map(), score, weekly: lot.weekly, first: lot.first, high30: lot.high30 || null });
     }
     const entry = steps.get(lot.key);
     entry.units += 1;

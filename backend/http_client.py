@@ -99,8 +99,12 @@ class RateLimitedClient:
         base_backoff: float = 5.0,
         max_retries: int | None = None,
         headers: dict[str, str] | None = None,
+        wait_message: str | None = None,
     ):
         self.name = name
+        # What to show while waiting after a "slow down" ({seconds} is filled in), for a service
+        # that always asks for one and where it isn't a problem.
+        self.wait_message = wait_message
         self.min_interval = min_interval
         self.base_backoff = base_backoff
         self.max_retries = Config.MAX_RETRIES if max_retries is None else max_retries
@@ -123,12 +127,17 @@ class RateLimitedClient:
         interruptible_sleep(seconds, self.should_cancel)
 
     # -- throttling ----------------------------------------------------------
-    def _wait_for_slot(self) -> None:
+    def _wait_for_slot(self, quiet: bool = False) -> None:
         with self._lock:
             now = time.monotonic()
+            if self._cooldown_until - now > Config.MAX_BACKOFF_SECONDS:
+                # It said to come back much later: don't ask until then, and don't sit waiting either
+                # (a whole update would hang behind one request, e.g. the weekly item list).
+                raise RateLimitError(f"{self.name} asked the app to slow down (HTTP 429), so it's left alone for now.",
+                                     retry_after=self._cooldown_until - now)
             slot = max(now, self._next_slot, self._cooldown_until)
             self._next_slot = slot + self.min_interval
-        if slot - now > 5:
+        if slot - now > 5 and not quiet:
             self._notify(f"{self.name}: cooling down, next request in {int(slot - now)}s…")
         self._sleep(slot - now)
 
@@ -141,8 +150,10 @@ class RateLimitedClient:
     # -- requests ------------------------------------------------------------
     def get(self, url: str, *, params: dict | None = None, headers: dict | None = None) -> requests.Response:
         attempt = 0
+        told = False                               # the wait has just been explained
         while True:
-            self._wait_for_slot()
+            self._wait_for_slot(quiet=told)
+            told = False
             try:
                 resp = self.session.get(url, params=params, headers=headers, timeout=Config.REQUEST_TIMEOUT)
             except requests.RequestException as exc:
@@ -171,7 +182,9 @@ class RateLimitedClient:
                         status=429, retry_after=delay,
                     )
                 log.warning("%s: HTTP 429, cooling down for %.0fs (attempt %d)", self.name, delay, attempt + 1)
-                self._notify(f"{self.name} asked us to slow down (HTTP 429) - waiting {int(delay)}s…")
+                self._notify((self.wait_message or "{name} asked us to slow down (HTTP 429) - waiting {seconds}s…")
+                             .format(name=self.name, seconds=int(delay)))
+                told = True
                 attempt += 1
                 continue
 

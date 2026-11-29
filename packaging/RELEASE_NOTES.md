@@ -2,7 +2,124 @@
 It starts the app and opens the dashboard in your browser. Keep its window open while you use it;
 close the window to stop.
 
-### What's new in v1.5.7
+### What's new in v1.5.8
+
+- **24 hours, 7 days and 30 days**: the change columns are now 24h, 7d and 30d (the 7-week one, blank until the app
+  had 7 weeks of prices, is gone); Biggest movers switches between the three, and the top tile shows 30 days (and 7).
+- **Update while the app is closed - a switch in Settings**: no PowerShell needed. Switch it on and choose the time
+  it starts; it sets up the same Windows task the script does (for your account only), and switching it off removes
+  it. Settings shows whether it's on (and if it was set up for another copy of the app). Its notifications now say,
+  in small print, that automatic updates are on and can be turned off in the app's Settings.
+- **Alert history**: the bell has a History - every alert that went off (the last 1,000), with what it said and the
+  price then, filtered by kind and searchable. An item's details list its own, with a link to the rest.
+- **Watch everything you own for a fall**: one switch in Settings watches every item you own worth at least an amount
+  you choose - a slider of round amounts up to your most valuable item, a box for an exact amount, or every item - at
+  one % (15 % unless you pick another). Items bought later are added; ones you sell are dropped; "Not this one" in an
+  item's details leaves it out, and choosing your own % there makes it yours.
+- **Export the Watchlist**: Export CSV on the Watchlist saves it, with prices and notes, as a spreadsheet that "Add
+  several" reads straight back in (notes included).
+- **Watch for a fall**: in an item's details, "Watch for a fall" tells you - in the dashboard and with a Windows
+  notification - if one would bring in 15 % (or 5, 10, 20 or 25 %) less than the best it reaches while you watch.
+  The best is followed day by day, so a rise that's slipping away is caught as well as a plain fall; after it goes
+  off, the next fall is measured from there. The bell lists them under "Watching for a fall".
+- **Back up now, Download, and Restore from a file**: Settings > Your data (now a section of its own) makes a backup
+  straight away, lets you download any backup to keep it somewhere else, and puts back a downloaded one - say on a
+  new PC. A file is checked the same way as the listed backups before anything changes, and your data as it was is
+  saved first. Backups you make yourself are kept alongside the daily ones, never pushing them out.
+- **Notes on watched items**: write why you're watching something, or what you'd pay, in its details on the
+  Watchlist. It shows under the item's name in the table, and the Watchlist's search finds it.
+- **Add several to the Watchlist with prices**: each line is a name and, if you like, the most you'd pay ("AK-47 |
+  Redline (Field-Tested), 25"), which also tells you when it's at or below that. Both "Add several" windows now show
+  exactly what goes where on a line, with examples for that list.
+- **Settings laid out in rows**: each choice under Updates & notifications (and Daily backups to keep) is a row with
+  what it does on the left and its box on the right, every box the same size and lined up.
+- **Boxes line up everywhere**: small buttons beside a field or a full-size button now match their height (the
+  toolbars, Profit & Loss, pending changes, price alerts, storage units, the confirm window), a dropdown in pending
+  changes no longer cuts its text off, and fields side by side stay level even when a label wraps.
+- **Quicker**: the table of your items is worked out once and shared by every view until something changes, price
+  history is checked once for every view instead of once each, the portfolio mix chart is worked out about three times
+  faster, and a view that can reuse a result never waits for another one being worked out: the dashboard's requests
+  take about a third of the time they did in v1.5.7 (the Sell Planner about a fifth), with every figure the same.
+- **Watch with one click**: an item's details have "Watch to buy more" (or "On your watchlist", which opens it
+  there), and a sale on Profit & Loss has "Watch to buy back".
+- **Add several at once**: paste a list (one item per line, with how many and what you paid if you like - "Recoil
+  Case, 20, 0.35" or "20x Recoil Case") or import a CSV file, including this app's own exports. Every line is
+  checked first: names the app doesn't know are left unticked with the closest matches to pick from. On the
+  Watchlist tab, and in Add item for your inventory (into a storage unit if you choose). Undo takes the lot back.
+- **More choices in Settings**: which items CSFloat gets to first when it can't get to all of them (the oldest
+  prices, your own items, or your watchlist); how many CSFloat catch-up passes a day (4, 2 or none); after how many
+  days a price stops counting (2, 3, 5 or 7); which Windows notifications you get (update started, update done,
+  the weekly summary and its day, price alerts) and quiet hours; and how many daily backups to keep (7, 14 or 30).
+- **The weekly summary mentions your watchlist**: how many watched items are at their lowest for 30 days, and the
+  one that fell most that week.
+- **Saving Settings no longer starts a price refresh** each time - only when you switch a market (or sticker
+  comparisons) on.
+- **The Watchlist**: a new tab (7) for items you'd like to buy - ones you don't own yet, or more of something you
+  do. Find any CS2 item by name and it's priced on every market like your own items, with its price history building
+  up day by day. Each row shows what you'd pay (the cheapest listing on the markets you pick), how that's moved since
+  you added it, and its 30-day range; click one for every market's price, a buying-price chart and its alerts. Remove
+  one with × (Undo, or Ctrl+Z, puts it back).
+- **Told when it's a good time to buy**: when what you'd pay drops 10 % since you added it (or 5-25 %), hits its
+  lowest for 30 days, or reaches a price you set - in the dashboard and with a Windows notification, and listed under
+  the bell. Every market counts, Steam included.
+- **Alerts that only go off for real price moves**: a drop or rise is now measured on one market compared with itself
+  - CSFloat with CSFloat, Skinport with Skinport - for the Watchlist and for watching to sell. A market dropping out
+  or coming back (an out-of-date price, Steam's dearer average) changes which market is cheapest or pays most, but
+  can't set an alert off by itself. 30-day highs and lows work the same way.
+- **A "30-day high" marker in the Sell Planner**: items whose best selling price is higher than on any of the last
+  30 days are marked, so the good moments to sell stand out.
+- **Watch items to sell**: in an item's details, "Watch to sell" tells you - in the dashboard and with a Windows
+  notification - when one would bring in 10 % more than when you started watching (or 5, 15, 20 or 25 %; each
+  time it goes off, the next rise is measured from there), or when it's at its highest for 30 days (once there are
+  two weeks of prices to compare with, and at most once a week). The bell lists every item you're watching,
+  how far it has come and what it's waiting for.
+- **A weekly summary**: on Sundays (or with the first update after, if the PC was off) a notification sums up the
+  week: how your inventory's value moved over 7 days, leaving out items you added, and the biggest mover each way.
+- **Restore a backup from Settings**: Settings > Your data lists the daily copies of your data. Restore asks first,
+  then puts everything back as it was that day; your data as it was just before is kept too, so you can switch back.
+- **Your history as spreadsheets**: Settings > Your data also downloads every day's figures for Excel: daily prices
+  (with how many each market had listed), daily sales, and daily totals.
+- **Every item gets its turn on CSFloat**: CSFloat answers only part of the list (about 200 items) before saying
+  "slow down", and each run used to start with your most valuable items, so the same ones were refreshed every
+  time while the rest went days without a new price. Each run now starts with the items whose CSFloat prices are
+  oldest (items never priced there first), so the whole inventory is covered in turn.
+- **CSFloat catches up later the same day**: after the daily update, CSFloat is asked again once its wait is over
+  (a few times a day at most) about prices more than a day old, without downloading the other markets again, so
+  most days every item gets a fresh CSFloat price. These passes show in the bar at the top but send no
+  notifications.
+- **Out-of-date prices don't set an item's value**: a market's price not fetched for 3 days is left out while
+  another market has a fresh, realistic one, so an old CSFloat price can't make an item look worth more (or less)
+  than it is now. A price that's fetched every day but hasn't moved is up to date. The item view and the market
+  comparison list an old price as "out of date" and say how old it is; if every price is old, they still count.
+  Unrealistic listings are still caught first, against every price. Steam prices count as out of date too if
+  CSGOTrader's file hasn't been updated for 3 days (Settings says so), and items you add are dated by the price
+  list they were priced from rather than as just fetched.
+- **A backup of your data every day**: each daily update first saves a compressed copy of your data in
+  data\backups and keeps the last 7. Settings says where they are and how to restore one.
+- **History kept for later**: each day's listing counts and recent-sales figures are now kept alongside each
+  day's prices, so there's something to look back on for trends, or forecasts one day. Nothing uses them yet.
+- **See the background update in the dashboard**: when the daily update is running in the background, the bar at
+  the top shows it and how far it has got, as it does for the dashboard's own refreshes, and your figures reload
+  when it finishes, with anything it reported. The app's small window shows it too.
+- **Settings says how fresh CSFloat's prices are**: rather than just "updated 2 hours ago" (its newest price), it
+  says how many were updated in the last day, how old the oldest is, and when CSFloat is being left alone.
+- **Steam's usual short wait, explained**: Steam asks for about 30 seconds before sharing your inventory on almost
+  every sync. That now reads "Steam asks for a short wait before sharing your inventory" instead of an HTTP
+  error code.
+- **The update no longer stalls after CSFloat says "slow down"**: when CSFloat said its allowance refills in up
+  to an hour, the next step (its weekly item list) waited out that whole hour, so the update and its "done"
+  notification came about an hour late. That step now gives up at once and uses the list it already has.
+- **A second notification even when an update fails**: an automatic update that stopped partway left you with
+  only the "started" notification. Now another one says it stopped, and why.
+- **No second update beside the background one**: pressing Refresh or Sync while the daily update was running
+  in the background started another copy beside it, asking the markets twice as often with both saving at
+  once. Now it says the daily update is already running (and since when), and to try again once it's done.
+- **The dashboard stays fast after an interrupted background update**: if Windows stopped the background update
+  partway (the PC shutting down, say), the note it leaves while working stayed behind, and the dashboard
+  worked everything out from scratch on every page load until the next background update. That note now
+  counts only while the update is really working.
+
+### v1.5.7
 
 - **CSFloat's wait says which day**: "left alone until 17:28" now says "17:28 today", "17:28 tomorrow" or the day
   of the week.

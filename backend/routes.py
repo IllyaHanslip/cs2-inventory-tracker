@@ -11,15 +11,15 @@ from flask import Blueprint, Response, jsonify, make_response, request
 
 from config import Config
 
-from . import (alerts, catalogue, comparables, db, evidence, events, fees, history, images, insights, ledger, moves,
+from . import (alerts, autoupdate, backup, bulk, watchlist, catalogue, comparables, db, evidence, events, fees, history, images, insights, ledger, memo, moves,
                planner,
                portfolio, settings, storage, undo)
 from .classify import APPLIED_KINDS, CATEGORIES, EXTERIORS, applied_hash_name, exterior_from_float, exterior_from_name
 from .currency import FxConverter, last_source
 from .http_client import ApiError, RateLimitError
-from .jobs import JobBusy, jobs, refresh_job, sync_job
+from .jobs import JobBusy, background_update_running, current_job, jobs, refresh_job, sync_job
 from .markets import MANUAL_PREFIX, SOURCES, Quote, market_label
-from .refresh import price_from_saved_lists, save_quotes
+from .refresh import local_time, price_from_saved_lists, resting_until, save_quotes
 from .steam_inventory import resolve_steam_id
 from .valuation import Valuator
 
@@ -100,18 +100,27 @@ def _scope() -> str:
 # ---------------------------------------------------------------------------
 @bp.get("/status")
 def status():
-    prefs = settings.get_all()
-    fx = FxConverter.load()
+    saved = settings.stored()                           # (one query for every setting and note below)
+    prefs = settings.get_all(saved)
+    fx = memo.cached(("fx",), FxConverter.load)         # (shared, as every valuation uses it)
+    # How many prices each market has, the newest and oldest, and how many are from the last day:
+    # a market asked one item at a time (CSFloat) can have some fresh and others days old.
+    day_ago = db.iso_hours_ago(24)
     stored = {r["market"]: r for r in db.query(
-        "SELECT market, COUNT(*) AS quotes, MAX(fetched_at) AS last FROM market_prices WHERE is_manual = 0 GROUP BY market")}
-    attempts = settings.get("market_attempts") or {}
+        "SELECT market, COUNT(*) AS quotes, MAX(fetched_at) AS last, MIN(fetched_at) AS oldest, "
+        "SUM(fetched_at >= ?) AS recent FROM market_prices WHERE is_manual = 0 GROUP BY market", (day_ago,))}
+    attempts = saved.get("market_attempts") or {}
     markets = []
     for key, source in SOURCES.items():
         usable, reason = source.available()
+        row = stored.get(key) or {}
+        resting = None if source.bulk else resting_until(key)
         markets.append({"key": key, "label": source.label, "enabled": key in prefs["enabled_markets"],
                         "available": usable, "reason": reason, "bulk": source.bulk,
-                        "quotes": stored.get(key, {}).get("quotes", 0), "last_fetched": stored.get(key, {}).get("last"),
-                        "last_attempt": attempts.get(key)})
+                        "quotes": row.get("quotes", 0), "last_fetched": row.get("last"),
+                        "oldest_fetched": row.get("oldest"), "recent_quotes": row.get("recent") or 0,
+                        "last_attempt": attempts.get(key), "published_days": source.published_days(),
+                        "resting_until": local_time(resting) if resting else None})
     newest = max((r["last"] for r in stored.values()), default=None)
     overrides = prefs.get("selling_fees") or {}
     manual = [r["market"] for r in db.query("SELECT DISTINCT market FROM market_prices WHERE is_manual = 1 ORDER BY market")]
@@ -129,16 +138,18 @@ def status():
         markets=markets,
         currencies=fx.currencies(),
         fx={"date": fx.latest_date, "source": (last_source() or {}).get("source")},
-        last_steam_sync=settings.get("last_steam_sync"),
+        last_steam_sync=saved.get("last_steam_sync"),
         pending_changes=moves.pending_count(),
         alerts_unseen=alerts.unseen_count(),
+        watchlist_names=sorted(watchlist.names()),      # (for "Watch to buy more" in an item's details)
         started_at=STARTED_AT,
-        last_snapshot=settings.get("last_snapshot"),
+        last_snapshot=saved.get("last_snapshot"),
         prices_updated=newest,
-        last_daily_update=settings.get("last_daily_update"),
-        daily_update_time=Config.DAILY_UPDATE_TIME,
+        last_daily_update=saved.get("last_daily_update"),
+        daily_update_time=prefs["daily_update_time"],
         fees={"checked": fees.FEES_CHECKED, "markets": fee_rows},
-        job=jobs.status(),
+        job=current_job(),
+        backups=backup.status(),
         categories=CATEGORIES,
         exteriors=EXTERIORS,
         applied_kinds=list(APPLIED_KINDS),
@@ -152,14 +163,41 @@ def update_settings():
     if data.get("steam_id"):
         data["steam_id"] = resolve_steam_id(data["steam_id"])
     known = set(FxConverter.load().currencies())
-    before = set(settings.get_all()["enabled_markets"])
+    previous = settings.get_all()
+    before = set(previous["enabled_markets"])
     updated = settings.update(data, known_currencies=known)
     job = None
-    # Switching a market on, or turning sticker comparisons back on, fetches its prices right away.
-    turned_on = set(updated["enabled_markets"]) - before or data.get("sticker_evidence") is True
-    if turned_on and db.query_one("SELECT 1 FROM items LIMIT 1") and not jobs.busy():
+    # Switching a market on, or turning sticker comparisons back on, fetches its prices right away -
+    # only when one of them actually changed (Settings sends every choice each time it's saved).
+    turned_on = bool(set(updated["enabled_markets"]) - before) or (
+        updated.get("sticker_evidence") is True and previous.get("sticker_evidence") is False)
+    if turned_on and db.query_one("SELECT 1 FROM items LIMIT 1") and not jobs.busy() and not background_update_running():
         job = jobs.start("refresh", "Price refresh", refresh_job).to_dict()
-    return jsonify(settings=updated, job=job)
+    if updated["fall_all"] != previous["fall_all"]:
+        alerts.sync_auto_falls(Valuator())     # "watch everything you own for a fall": applied straight away
+    return jsonify(settings=updated, job=job, fall_all=alerts.fall_all_summary())
+
+
+# ---------------------------------------------------------------------------
+# Updating while the app is closed (the Windows scheduled task)
+# ---------------------------------------------------------------------------
+@bp.get("/autoupdate")
+def autoupdate_status():
+    return jsonify(autoupdate.status(refresh=request.args.get("fresh") == "1"))
+
+
+@bp.put("/autoupdate")
+def autoupdate_switch():
+    """Switch updating while the app is closed on or off, and choose when it starts each day."""
+    data = _body()
+    if "time" in data:
+        settings.update({"daily_update_time": data["time"]})
+    if "on" not in data:                     # just the time (while it's off: nothing to tell Windows)
+        return jsonify(autoupdate.status())
+    if not isinstance(data["on"], bool):
+        raise ValueError("Choose on or off.")
+    at = settings.get_all()["daily_update_time"]
+    return jsonify(autoupdate.enable(at) if data["on"] else autoupdate.disable())
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +222,7 @@ def prices_refresh():
 
 @bp.get("/jobs/current")
 def job_status():
-    return jsonify(job=jobs.status())
+    return jsonify(job=current_job())
 
 
 @bp.post("/jobs/cancel")
@@ -571,6 +609,70 @@ def add_to_container(container_id: int):
     return jsonify(added=len(rows) - stacked, stacked=stacked, contents_count=used, capacity=storage.CAPACITY), 201
 
 
+@bp.post("/bulk/check")
+def bulk_check():
+    """A pasted list or CSV, line by line: the name as Steam spells it, whether it's a known item
+    (and if not, the closest names), how many and what you paid. Nothing is added yet."""
+    data = _body()
+    rows = bulk.parse(_text(data.get("text"), "List", 400_000, required=True), watchlist=data.get("as") == "watchlist")
+    if not rows:
+        raise ValueError("There's nothing to add: put one item on each line.")
+    for row in rows:
+        if row["problem"]:
+            continue
+        row["name"] = catalogue.canonical(row["name"])
+        row["known"] = catalogue.is_known(row["name"])
+        row["suggestions"] = [] if row["known"] else catalogue.closest(row["name"])
+    return jsonify(rows=rows, limit=bulk.MAX_ROWS)
+
+
+@bp.post("/items/many")
+@undoable("Add items")
+def add_many_items():
+    """Several items at once into your inventory or a storage unit, each with a quantity and, if you
+    like, what you paid for each (recorded on Profit & Loss). Matching entries stack."""
+    data = _body()
+    entries = data.get("items")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Add at least one item.")
+    if len(entries) > bulk.MAX_ROWS:
+        raise ValueError(f"Add at most {bulk.MAX_ROWS} items at a time.")
+    container_id = _number(data.get("container_id"), "Container", 1, integer=True)
+    if container_id is not None:
+        _get_item(container_id)
+    base = settings.get_all()["base_currency"]
+    rows = []
+    for number, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Row {number} is not valid.")
+        name = catalogue.canonical(_text(entry.get("name"), f"Item name (row {number})", 200, required=True))
+        quantity = _number(entry.get("quantity", 1), f"Quantity (row {number})", 1, bulk.MAX_QUANTITY, integer=True) or 1
+        price = _number(entry.get("price"), f"Price paid (row {number})", 0)
+        rows.append((name, quantity, price))
+    now = db.utcnow_iso()
+    added = stacked = 0
+    with db.connect() as conn:
+        if container_id is not None:
+            storage.check_placement(conn, None, {"source": "manual"}, container_id)
+            storage.check_capacity(conn, container_id, sum(q for _, q, _ in rows))
+            storage.mark_storage(conn, container_id)
+        for name, quantity, price in rows:
+            values = {"source": "manual", "market_hash_name": name, "name": name, "category": images.category_for(name),
+                      "exterior": exterior_from_name(name), "quantity": quantity, "container_id": container_id,
+                      "marketable": 1, "tradable": 1, "created_at": now, "updated_at": now}
+            if price is not None:
+                values.update(purchase_price=price, purchase_currency=base)
+            item_id, joined = storage.add_item(conn, values, [])
+            stacked += joined
+            added += not joined
+            if price is not None:
+                ledger.record(conn, "in", name, quantity, price, base, source="manual", details={"items": [item_id]})
+    names = [name for name, _, _ in rows]
+    images.ensure(names)
+    price_from_saved_lists(names)
+    return jsonify(added=added, stacked=stacked, items=len(rows)), 201
+
+
 # ---------------------------------------------------------------------------
 # Changes noticed by Steam syncs (items moved into / out of storage units)
 # ---------------------------------------------------------------------------
@@ -689,7 +791,9 @@ def ledger_remove(entry_id: int):
 # ---------------------------------------------------------------------------
 @bp.get("/alerts")
 def list_alerts():
-    return jsonify(alerts.listing(Valuator()))
+    """Every alert (the bell's list), or ``?name=`` just one item's (its details)."""
+    name = _text(request.args.get("name"), "name", 300)
+    return jsonify(alerts.listing(Valuator(), name))
 
 
 @bp.post("/alerts")
@@ -714,10 +818,248 @@ def delete_alert(alert_id: int):
     return jsonify(deleted=True)
 
 
+@bp.get("/alerts/history")
+def alerts_history():
+    """Every alert that went off (the newest 1,000), or one item's, or one kind's."""
+    name = _text(request.args.get("name"), "name", 300)
+    return jsonify(alerts.fired_history(name=name, kind=request.args.get("kind") or None))
+
+
+@bp.delete("/alerts/history")
+def clear_alerts_history():
+    return jsonify(cleared=alerts.clear_history())
+
+
 @bp.post("/alerts/seen")
 def alerts_seen():
     alerts.mark_seen()
     return jsonify(unseen=0)
+
+
+# ---------------------------------------------------------------------------
+# The Watchlist: items to keep an eye on to buy
+# ---------------------------------------------------------------------------
+@bp.get("/watchlist")
+def get_watchlist():
+    return jsonify(watchlist.tab(Valuator()))
+
+
+@bp.post("/watchlist")
+def add_to_watchlist():
+    name = catalogue.canonical(_text(_body().get("name"), "Item name", 300, required=True))
+    price_from_saved_lists([name])        # priced straight away from the lists saved on this PC
+    item_id = watchlist.add(name)
+    images.ensure([name])                 # its picture (never fails)
+    return jsonify(id=item_id, name=name), 201
+
+
+@bp.post("/watchlist/many")
+@undoable("Watchlist")
+def add_many_to_watchlist():
+    """Several items at once (from a pasted list or a CSV file), each with the most you'd pay if you
+    like (its "at or below" alert). Ones already there are skipped - or given that price."""
+    data = _body()
+    entries = data.get("items")
+    if entries is None and isinstance(data.get("names"), list):      # (names only, as before)
+        entries = [{"name": n} for n in data["names"]]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Add at least one item.")
+    if len(entries) > bulk.MAX_ROWS:
+        raise ValueError(f"Add at most {bulk.MAX_ROWS} items at a time.")
+    wanted: dict[str, float | None] = {}
+    notes: dict[str, str] = {}
+    for i, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Row {i} is not valid.")
+        name = catalogue.canonical(_text(entry.get("name"), f"Item name (row {i})", 200, required=True))
+        target = _number(entry.get("target"), f"The most you'd pay (row {i})", 0)
+        note = _text(entry.get("note"), f"Note (row {i})", watchlist.NOTE_LENGTH)
+        if name not in wanted or target is not None:
+            wanted[name] = target or None
+        if note:
+            notes[name] = note
+    price_from_saved_lists(list(wanted))
+    result = watchlist.add_many(list(wanted), targets=wanted, currency=settings.get_all()["base_currency"], notes=notes)
+    images.ensure(result["added"])
+    return jsonify(result), 201
+
+
+@bp.get("/watchlist.csv")
+def watchlist_csv():
+    """The Watchlist as a spreadsheet - which "Add several" reads back in (name, max price, note)."""
+    valuator = Valuator()
+    base = valuator.base
+    rows = [[w["name"], _round(w["target"]), w["note"] or "", _round(w["now"]), w["best_label"] or "",
+             _round(w["change_pct"], 2), _round(w["low30"]), _round(w["high30"]), base, (w["added_at"] or "")[:10]]
+            for w in watchlist.rows(valuator)]
+    return _csv(["name", "max price", "note", "you'd pay now", "cheapest on", "since added %", "30-day low", "30-day high",
+                 "currency", "added"], rows, "watchlist")
+
+
+def _round(value: Any, places: int = 4) -> Any:
+    return "" if value is None else round(float(value), places)
+
+
+@bp.put("/watchlist/<int:item_id>")
+def update_watchlist(item_id: int):
+    data = _body()
+    if set(data) == {"note"}:            # just the note
+        watchlist.set_note(item_id, _text(data.get("note"), "Note", watchlist.NOTE_LENGTH))
+        return jsonify(id=item_id)
+    drop = _number(data.get("drop_pct"), "Drop", 1, 100, integer=True)
+    target = _number(data.get("target"), "Price", 0)
+    watchlist.update(item_id, drop, data.get("use_low", True) is not False, target or None,
+                     rearm=bool(data.get("rearm")), currency=settings.get_all()["base_currency"])
+    return jsonify(id=item_id)
+
+
+@bp.delete("/watchlist/<int:item_id>")
+@undoable("Watchlist")
+def remove_from_watchlist(item_id: int):
+    return jsonify(removed=watchlist.remove(item_id))
+
+
+@bp.post("/watches")
+def add_watch():
+    """Watch an item to sell: told when it's up the chosen % since now, or at its highest for 30 days."""
+    data = _body()
+    name = catalogue.canonical(_text(data.get("name"), "Item name", 300, required=True))
+    rise = _number(data.get("rise_pct"), "Rise", 1, 100, integer=True) or alerts.DEFAULT_RISE
+    watch_id = alerts.watch(name, rise, data.get("use_high", True) is not False)
+    return jsonify(id=watch_id), 201
+
+
+@bp.delete("/watches/<int:watch_id>")
+def delete_watch(watch_id: int):
+    alerts.unwatch(watch_id)
+    return jsonify(deleted=True)
+
+
+@bp.post("/falls")
+def add_fall_watch():
+    """Watch an item for a fall: told when it's the chosen % below the best it reaches from now."""
+    data = _body()
+    name = catalogue.canonical(_text(data.get("name"), "Item name", 300, required=True))
+    fall = _number(data.get("fall_pct"), "Fall", 1, 100, integer=True) or alerts.DEFAULT_FALL
+    return jsonify(id=alerts.watch_fall(name, fall)), 201
+
+
+@bp.delete("/falls/<int:watch_id>")
+def delete_fall_watch(watch_id: int):
+    alerts.unwatch_fall(watch_id)
+    return jsonify(deleted=True)
+
+
+@bp.get("/falls/values")
+def fall_values():
+    """What one of each item you own brings in now, dearest first - for "watch everything you own
+    for a fall" in Settings (its slider's range, and how many items a minimum covers)."""
+    valuator = Valuator()
+    return jsonify(currency=valuator.base, values=[round(v, 4) for v in alerts.fall_all_values(valuator)],
+                   **{"fall_all": alerts.fall_all_summary()})
+
+
+# ---------------------------------------------------------------------------
+# Your data: putting a backup back, and the daily history as spreadsheets
+# ---------------------------------------------------------------------------
+@bp.post("/backups/restore")
+def restore_backup():
+    if jobs.busy() or background_update_running():
+        raise JobBusy("An update is running just now. Wait for it to finish, then restore the backup.")
+    return jsonify(backup.restore(str(_body().get("id") or "")))
+
+
+@bp.post("/backups")
+def back_up_now():
+    """A backup made now, on top of the daily ones."""
+    if Config.DEMO:
+        raise ValueError("The demo doesn't make backups.")
+    made = backup.now()
+    return jsonify(made=made, backups=backup.status()), 201
+
+
+@bp.get("/backups/<backup_id>/download")
+def download_backup(backup_id: str):
+    """One backup as a file, to keep somewhere else or take to another PC."""
+    from flask import send_file
+
+    path = backup.path_for(backup_id)
+    if path is None:
+        raise NotFoundError("That backup isn't there any more.")
+    return send_file(path, mimetype="application/zip", as_attachment=True, download_name=path.name, max_age=0)
+
+
+@bp.post("/backups/restore-file")
+def restore_backup_file():
+    """Put back a backup from a file you pick (one downloaded earlier, say on another PC)."""
+    if jobs.busy() or background_update_running():
+        raise JobBusy("An update is running just now. Wait for it to finish, then restore the backup.")
+    if request.content_length and request.content_length > backup.MAX_UPLOAD:
+        raise ValueError("That file is too big to be a backup of this app's data.")
+    upload = request.files.get("backup")
+    if upload is None or not upload.filename:
+        raise ValueError("Choose a backup file (a .zip saved by this app).")
+    return jsonify(backup.restore_upload(upload.stream, upload.filename))
+
+
+def _csv(header: list[str], rows, name: str) -> Response:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(header)
+    writer.writerows(rows)
+    return Response("\ufeff" + buffer.getvalue(), mimetype="text/csv", headers={
+        "Content-Disposition": f"attachment; filename=cs2-{name}-{history.today()}.csv"})
+
+
+def _round(value: float | None, places: int = 4):
+    return "" if value is None else round(value, places)
+
+
+@bp.get("/history/prices.csv")
+def history_prices_csv():
+    """Every saved daily price, per item and market, with what that market reported alongside it
+    (how many were listed, or sold, as it counts them) - in its own currency and in yours."""
+    fx, base = FxConverter.load(), settings.get_all()["base_currency"]
+    rows = db.query(
+        "SELECT p.snapshot_date AS date, p.market_hash_name AS name, p.market, p.price, p.currency, v.volume "
+        "FROM price_snapshots p LEFT JOIN daily_volumes v ON v.market_hash_name = p.market_hash_name "
+        "AND v.market = p.market AND v.snapshot_date = p.snapshot_date "
+        "WHERE p.market != 'valuation' ORDER BY p.snapshot_date, p.market_hash_name, p.market")
+    return _csv(["date", "item", "market", "price", "currency", f"price_{base}", "listed_or_sold"],
+                ([r["date"], r["name"], market_label(r["market"]), _round(r["price"]), r["currency"],
+                  _round(fx.convert(r["price"], r["currency"], base, r["date"])),
+                  "" if r["volume"] is None else r["volume"]] for r in rows), "daily-prices")
+
+
+@bp.get("/history/sales.csv")
+def history_sales_csv():
+    """Every saved daily recent-sales figure: what each item sold for, how many, over what period."""
+    fx, base = FxConverter.load(), settings.get_all()["base_currency"]
+    rows = db.query("SELECT snapshot_date AS date, market_hash_name AS name, source, price, currency, volume, period "
+                    "FROM sale_snapshots ORDER BY snapshot_date, market_hash_name, source")
+
+    def source_label(source: str) -> str:
+        return f"{market_label(source[:-4])} (its estimate)" if source.endswith("_ref") else market_label(source)
+
+    return _csv(["date", "item", "source", "price", "currency", f"price_{base}", "sales", "period"],
+                ([r["date"], r["name"], source_label(r["source"]), _round(r["price"]), r["currency"],
+                  _round(fx.convert(r["price"], r["currency"], base, r["date"])),
+                  "" if r["volume"] is None else r["volume"], r["period"] or ""] for r in rows), "daily-sales")
+
+
+@bp.get("/history/totals.csv")
+def history_totals_csv():
+    """Each day's saved totals for both tabs: after fees (all markets, and cash-out markets only),
+    and what it would cost to buy everything (market value)."""
+    fx, base = FxConverter.load(), settings.get_all()["base_currency"]
+    rows = db.query("SELECT snapshot_date AS date, scope, total_value, cash_value, market_value, item_count, currency "
+                    "FROM portfolio_snapshots ORDER BY snapshot_date, scope")
+    tabs = {"public": "Public inventory", "total": "Total portfolio"}
+    convert = lambda value, row: _round(fx.convert(value, row["currency"], base, row["date"]), 2) if value is not None else ""  # noqa: E731
+    return _csv(["date", "tab", f"after_fees_{base}", f"cash_out_{base}", f"market_value_{base}", "items"],
+                ([r["date"], tabs.get(r["scope"], r["scope"]), convert(r["total_value"], r),
+                  convert(r["cash_value"], r), convert(r["market_value"], r), r["item_count"]] for r in rows),
+                "daily-totals")
 
 
 # ---------------------------------------------------------------------------
@@ -871,7 +1213,7 @@ def sell_candidates():
 
 @bp.get("/insights")
 def portfolio_insights():
-    """Biggest movers (24 hours and 7 weeks) and the portfolio mix, now and over time."""
+    """Biggest movers (24 hours, 7 days and 30 days) and the portfolio mix, now and over time."""
     valuator = Valuator()
     frame = portfolio.build_frame(valuator, _scope())
     if frame.empty:
@@ -881,14 +1223,15 @@ def portfolio_insights():
         return [{**{k: v for k, v in m.items() if k != "icon_url"}, "icon": images.icon_src(m["icon_url"])} for m in group]
 
     movers = {window: {side: with_icons(rows) for side, rows in insights.movers(frame, window).items()}
-              for window in ("change_24h", "change_7w")}
+              for window in history.CHANGE_WINDOWS}
     return jsonify(currency=valuator.base, movers=movers, mix=insights.mix(frame, valuator, _range()))
 
 
 @bp.get("/history/item")
 def item_history():
     name = _text(request.args.get("name"), "name", 300, required=True)
-    return jsonify(history.item_history(name, _range(), Valuator()))
+    side = "buy" if request.args.get("side") == "buy" else "sell"     # buy: the Watchlist's buying prices
+    return jsonify(history.item_history(name, _range(), Valuator(), side))
 
 
 # ---------------------------------------------------------------------------
@@ -936,7 +1279,7 @@ def export_csv():
                                                                "other", "in_container"])
         columns = ["name", "market_hash_name", "source", "category", "exterior", "float_value", "paint_seed",
                    "name_tag", "quantity", "container_name", "unit_price", "sticker_premium", "unit_value",
-                   "total_value", "change_24h", "change_7w", "best_market", "best_price", "purchase_value", "profit"]
+                   "total_value", "change_24h", "change_7d", "change_30d", "best_market", "best_price", "purchase_value", "profit"]
         out = filtered[columns].copy()
         out["sticker_names"] = filtered["stickers"].map(lambda s: "; ".join(a["name"] for a in s))
         buffer = io.StringIO()

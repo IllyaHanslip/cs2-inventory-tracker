@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -143,6 +144,27 @@ CREATE TABLE IF NOT EXISTS api_cache (
 
 -- Recent sale prices (what items actually sold for, not asking prices), used to spot
 -- unrealistic listings - see sanity.py. One row per item and source.
+-- Kept each day for looking back later (trends, and perhaps forecasts one day): what each market
+-- reported alongside its price (listings for sale, or recent sales, as that market counts them),
+-- and each recent-sales figure as it was that day (sale_prices keeps only the latest).
+CREATE TABLE IF NOT EXISTS daily_volumes (
+    market_hash_name TEXT NOT NULL,
+    market           TEXT NOT NULL,
+    snapshot_date    TEXT NOT NULL,
+    volume           INTEGER NOT NULL,
+    PRIMARY KEY (market_hash_name, market, snapshot_date)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sale_snapshots (
+    market_hash_name TEXT NOT NULL,
+    source           TEXT NOT NULL,
+    snapshot_date    TEXT NOT NULL,
+    price            REAL NOT NULL,
+    currency         TEXT NOT NULL,
+    volume           INTEGER,
+    period           TEXT,
+    PRIMARY KEY (market_hash_name, source, snapshot_date)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS sale_prices (
     market_hash_name TEXT NOT NULL,
     source           TEXT NOT NULL,   -- 'skinport' (sales history) or 'steam' (median sale price)
@@ -212,6 +234,91 @@ CREATE TABLE IF NOT EXISTS price_alerts (
     triggered_value  REAL,               -- what it sold for then
     seen             INTEGER NOT NULL DEFAULT 0
 );
+
+-- "Tell me when it's a good time to sell": items you're waiting to sell at a better price. Goes off
+-- when a market's price is up rise_pct since it was measured (each market compared only with
+-- itself - bases holds each one's starting price), or the best market's is its highest for 30 days
+-- (see alerts.py). base_value: what one brought in then, for showing.
+CREATE TABLE IF NOT EXISTS sell_watches (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_hash_name TEXT NOT NULL UNIQUE,
+    rise_pct         REAL NOT NULL,
+    use_high         INTEGER NOT NULL DEFAULT 1,
+    bases            TEXT NOT NULL DEFAULT '{}',
+    base_value       REAL,
+    currency         TEXT NOT NULL,
+    base_at          TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    fired_at         TEXT,
+    fired_reason     TEXT,               -- 'rise', 'high' or 'rise,high'
+    fired_value      REAL,
+    fired_pct        REAL,
+    fired_market     TEXT,
+    high_fired_at    TEXT,
+    seen             INTEGER NOT NULL DEFAULT 1
+);
+
+-- The Watchlist: items to keep an eye on to buy (owned or not), priced like your own. Alerts compare
+-- what you'd pay - each market's cheapest listing - with that same market's price when it was added
+-- (or last went off): down drop_pct (NULL: off), or the cheapest market's lowest for 30 days, or at
+-- or below target (base currency; goes off once until it's set again).
+CREATE TABLE IF NOT EXISTS watchlist (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_hash_name TEXT NOT NULL UNIQUE,
+    added_at         TEXT NOT NULL,
+    drop_pct         REAL,
+    use_low          INTEGER NOT NULL DEFAULT 1,
+    target           REAL,
+    currency         TEXT NOT NULL,
+    bases            TEXT NOT NULL DEFAULT '{}',
+    base_value       REAL,
+    base_at          TEXT,
+    fired_at         TEXT,
+    fired_reason     TEXT,               -- 'drop', 'low', 'target', comma-separated
+    fired_value      REAL,
+    fired_pct        REAL,
+    fired_market     TEXT,
+    low_fired_at     TEXT,
+    target_fired_at  TEXT,
+    seen             INTEGER NOT NULL DEFAULT 1,
+    note             TEXT                -- yours: why you're watching it, what you'd pay...
+);
+
+-- "Tell me if it falls": items you own, watched for a fall from their best. peaks holds each
+-- market's best price since watching began (or the alert last went off), as listed in that market's
+-- own currency; it goes off when the best market now is fall_pct below its own peak (alerts.py).
+CREATE TABLE IF NOT EXISTS fall_watches (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_hash_name TEXT NOT NULL UNIQUE,
+    fall_pct         REAL NOT NULL,
+    peaks            TEXT NOT NULL DEFAULT '{}',
+    currency         TEXT NOT NULL,
+    since            TEXT NOT NULL,      -- when watching began, or it last went off
+    created_at       TEXT NOT NULL,
+    fired_at         TEXT,
+    fired_value      REAL,               -- what one brought in then, after fees (in currency)
+    fired_peak       REAL,               -- and at its best before that
+    fired_pct        REAL,
+    fired_market     TEXT,
+    seen             INTEGER NOT NULL DEFAULT 1,
+    auto             INTEGER NOT NULL DEFAULT 0,   -- 1: watched because "everything you own" is on (Settings)
+    off              INTEGER NOT NULL DEFAULT 0    -- 1: you stopped that for this item (so it isn't added back)
+);
+
+-- Every alert that went off, for looking back on (the bell's History). kind: 'price' (your price),
+-- 'sell', 'fall' or 'buy' (the Watchlist); value in the currency it went off in; detail: what it said
+-- (reasons, %, the price it was waiting for...), as JSON.
+CREATE TABLE IF NOT EXISTS alert_log (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    fired_at         TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    market_hash_name TEXT NOT NULL,
+    value            REAL,
+    currency         TEXT NOT NULL,
+    market           TEXT,
+    detail           TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_alert_log_name ON alert_log(market_hash_name, fired_at);
 """
 
 
@@ -230,6 +337,27 @@ def _open() -> sqlite3.Connection:
 # Results worth reusing (see memo.py) are kept until the data changes: every write through this
 # module counts one change. The scheduled background update writes from a process of its own, and
 # leaves a marker file while it does: while that's there, nothing is reused.
+UPDATE_MARKER = ".update-running"
+MARKER_FRESH_SECONDS = 120   # the background update touches its marker every 30 s while it works
+
+
+def background_writing() -> bool:
+    """True while the scheduled background update (a process of its own) is working: its marker is
+    there and was touched recently. A marker left by a process that was stopped (the PC shut down,
+    or Windows' time limit) goes stale within a couple of minutes instead of counting for ever."""
+    try:
+        return time.time() - (Config.DATA_DIR / UPDATE_MARKER).stat().st_mtime < MARKER_FRESH_SECONDS
+    except OSError:
+        return False
+
+
+def iso_hours_ago(hours: float) -> str:
+    """A time this many hours ago, written as the app saves times (for comparing with them)."""
+    from datetime import timedelta
+
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).replace(microsecond=0).isoformat()
+
+
 _changes = 0
 _changes_lock = threading.Lock()
 
@@ -240,13 +368,18 @@ def _changed() -> None:
         _changes += 1
 
 
+def mark_changed() -> None:
+    """The data changed in a way the usual writes don't show (a backup was put back)."""
+    _changed()
+
+
 _updating = False
 
 
 def data_version() -> tuple:
     """Changes whenever the data may have: a write here, or the background update writing."""
     global _updating
-    writing = (Config.DATA_DIR / ".update-running").exists()
+    writing = background_writing()
     if writing or _updating:
         _changed()                         # another process is writing (or just finished): start afresh
     _updating = writing
@@ -280,6 +413,16 @@ def init_db() -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring databases created by older versions up to date (safe to run every start)."""
+    watch_columns = {row[1] for row in conn.execute("PRAGMA table_info(sell_watches)")}
+    for column, kind in (("bases", "TEXT NOT NULL DEFAULT '{}'"), ("fired_pct", "REAL"), ("fired_market", "TEXT")):
+        if watch_columns and column not in watch_columns:   # (made by a test build of v1.5.8)
+            conn.execute(f"ALTER TABLE sell_watches ADD COLUMN {column} {kind}")
+    if "note" not in {row[1] for row in conn.execute("PRAGMA table_info(watchlist)")}:
+        conn.execute("ALTER TABLE watchlist ADD COLUMN note TEXT")
+    fall_columns = {row[1] for row in conn.execute("PRAGMA table_info(fall_watches)")}
+    for column in ("auto", "off"):
+        if fall_columns and column not in fall_columns:                # (made by a test build of v1.5.8)
+            conn.execute(f"ALTER TABLE fall_watches ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
     columns = {row[1] for row in conn.execute("PRAGMA table_info(items)")}
     if "is_storage" not in columns:
         # Storage containers are the ones you keep items in (as opposed to unopened cases).

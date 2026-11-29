@@ -8,7 +8,7 @@ import { esc } from './util.js';
 /** The list shown by "?" (and the README). Keys are shown exactly as written here. */
 export const SHORTCUTS = [
   ['Moving around', [
-    [['1', '2', '3', '4', '5', '6'], 'Go to a tab: 1 Public Inventory, 2 Total Portfolio, 3 Containers, 4 Market Comparison, 5 Sell Planner, 6 Profit & Loss'],
+    [['1', '2', '3', '4', '5', '6', '7'], 'Go to a tab: 1 Public Inventory, 2 Total Portfolio, 3 Containers, 4 Market Comparison, 5 Sell Planner, 6 Profit & Loss, 7 Watchlist'],
     [['['], 'Previous tab'],
     [[']'], 'Next tab'],
     [['/'], 'Search the list on this tab (or in the container you have open)'],
@@ -129,7 +129,7 @@ export function openShortcuts() {
   document.getElementById('keys-body').innerHTML = SHORTCUTS.map(([group, rows]) => `
     <h4>${esc(group)}</h4>
     <dl class="keys-list">${rows.map(([keys, what]) => `<div class="keys-row"><dt>${
-      keys.length === 6 ? `${kbd('1')}<span class="muted"> to </span>${kbd('6')}` : keys.map(kbd).join('<span class="muted">+</span>')
+      keys.length === 7 ? `${kbd('1')}<span class="muted"> to </span>${kbd('7')}` : keys.map(kbd).join('<span class="muted">+</span>')
     }</dt><dd>${esc(what)}</dd></div>`).join('')}</dl>`).join('')
     + `<p class="hint">Shortcuts don't fire while you're typing in a box. Each button with a shortcut shows its key.</p>`;
   dialog.showModal();

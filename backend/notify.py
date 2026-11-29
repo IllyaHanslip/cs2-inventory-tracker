@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 APP_ID = "CS2InventoryIntelligence"
 POWERSHELL_APP_ID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"
 OPEN_LINK = "cs2-inventory:open"
+# Shown small at the foot of every notification from the update that runs while the app is closed
+# (set by jobs.background_update), so you know why it popped up and where to stop it.
+BACKGROUND_FOOTER = "Automatic updates are on - turn them off in the app's Settings"
+footer: str | None = None
 
 _SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -43,19 +47,44 @@ def _registered(path: str) -> bool:
         return False
 
 
-def toast_xml(title: str, lines: list[str], link: str | None = None) -> str:
+def toast_xml(title: str, lines: list[str], link: str | None = None, note: str | None = None) -> str:
     texts = "".join(f"<text>{escape(t)}</text>" for t in [title, *lines[:2]])
+    if note:
+        texts += f'<text placement="attribution">{escape(note)}</text>'
+
     launch = f" activationType=\"protocol\" launch={quoteattr(link)}" if link else ""
     return f"<toast{launch}><visual><binding template=\"ToastGeneric\">{texts}</binding></visual></toast>"
 
 
-def toast(title: str, lines: list[str]) -> bool:
-    """Show a Windows notification. Returns False (and does nothing) off Windows or when switched off."""
-    if sys.platform != "win32" or not Config.NOTIFICATIONS:
+def in_quiet_hours(start: str, end: str, now=None) -> bool:
+    """Whether ``now`` (local time) is within quiet hours from ``start`` to ``end`` ("23:00" to
+    "08:00" runs overnight)."""
+    from datetime import datetime
+
+    now = (now or datetime.now()).strftime("%H:%M")
+    return start <= now < end if start <= end else now >= start or now < end
+
+
+def allowed(kind: str | None, now=None) -> bool:
+    """Whether a notification of this kind ('started', 'done', 'weekly', 'alerts') should show now:
+    switched on in Settings, and not in quiet hours. (Alerts that go off then still wait under the
+    bell in the dashboard.)"""
+    from . import settings
+
+    prefs = settings.get_all()["notifications"]
+    if kind and not prefs.get(kind, True):
+        return False
+    return not (prefs.get("quiet") and in_quiet_hours(prefs["quiet_from"], prefs["quiet_to"], now))
+
+
+def toast(title: str, lines: list[str], kind: str | None = None) -> bool:
+    """Show a Windows notification. Returns False (and does nothing) off Windows, when switched off
+    (NOTIFICATIONS, or that kind in Settings), or in quiet hours."""
+    if sys.platform != "win32" or not Config.NOTIFICATIONS or not allowed(kind):
         return False
     app_id = APP_ID if _registered(f"AppUserModelId\\{APP_ID}") else POWERSHELL_APP_ID
     link = OPEN_LINK if _registered("cs2-inventory") else None
-    env = {**os.environ, "CS2T_TOAST_XML": toast_xml(title, lines, link), "CS2T_TOAST_APP": app_id}
+    env = {**os.environ, "CS2T_TOAST_XML": toast_xml(title, lines, link, footer), "CS2T_TOAST_APP": app_id}
     try:
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _SCRIPT],
