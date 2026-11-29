@@ -37,13 +37,14 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($doc)
 
 
 def _registered(path: str) -> bool:
-    """True if HKEY_CURRENT_USER\\Software\\Classes\\<path> exists (set up by the installer script)."""
+    """True if HKEY_CURRENT_USER\\Software\\Classes\\<path> exists (set up by the installer script, or
+    by switching on updates while the app is closed). False anywhere without a Windows registry."""
     try:
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"Software\\Classes\\{path}"):
             return True
-    except OSError:
+    except (OSError, ImportError):
         return False
 
 
