@@ -1323,7 +1323,7 @@ button.mover:hover { background: var(--surface-2); }
 .kept-what .item-name { display: block; overflow-wrap: anywhere; }
 
 /* Live demo site banner */
-.demo-banner { padding: 8px 16px; text-align: center; font-size: 13px; background: var(--accent-soft); color: var(--text-primary); border-bottom: 1px solid var(--border); }
+.demo-banner { position: relative; z-index: 14; padding: 8px 16px; text-align: center; font-size: 13px; background: var(--accent-soft); color: var(--text-primary); border-bottom: 1px solid var(--border); }
 .demo-banner a { color: var(--accent-hover); }
 .demo-banner .demo-tour { margin: 0 6px; vertical-align: baseline; }
 
