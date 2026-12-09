@@ -44,7 +44,12 @@ install) · **[Download the Windows app](https://github.com/IllyaHanslip/cs2-inv
   in the bottom corner, or H) lists everything from the last day with how long ago it came. Too many popping up?
   **Messages that pop up** (Settings > Appearance): All, Important only (warnings, errors, and ones with a button,
   such as Undo), or None, just a count - the rest only add to a number on the Recent messages button (in the
-  warning colour if one's a warning or an error), and every message is still in its list.
+  warning colour if one's a warning or an error), and every message is still in its list. Right-click the button for
+  the same choice, or press and hold it to see the list just while you hold it.
+- **What the app is up to**: click the status line for exact times (Steam, prices, the snapshot), when the daily
+  update last ran and is next due, when prices are next refreshed (or **Refresh prices now**), each market in use
+  (how many prices, the newest and oldest, whether it's resting), and the exchange rates. An amber dot on the
+  status line means a market needs a look, and the details say which and why.
 - **Several items at once**: tick items in a container (Shift+click ticks a run) and move or remove them together.
 - **Price alerts**: "tell me when this sells for above / below £X" (after fees), set from any item's details. You're
   told in the dashboard and with a Windows notification; the bell at the top lists them, and its **History** keeps
@@ -70,13 +75,15 @@ install) · **[Download the Windows app](https://github.com/IllyaHanslip/cs2-inv
   pay - "AK-47 | Redline (Field-Tested), 25"), or with one click from an item's details ("Watch to buy more") or a
   sale on Profit & Loss ("Watch to buy back"). Keep a note on any of them (why you're watching, what you'd pay):
   it shows under its name, and the search finds it. **Export CSV** saves the list (with prices and notes) as a
-  spreadsheet that "Add several" reads straight back in.
+  spreadsheet that "Add several" reads straight back in. Its columns include how much each moved in 30 days and how
+  far it is above its 30-day low.
 - **Profit & Loss**: everything you've bought and sold, with prices only where you gave them (nobody remembers
   what they paid years ago). Switch between **actual profit** (sales where you gave both what you paid and what
   you got), **money gained** (everything you've sold for) and **money spent** (every purchase with a price),
   with a chart over time, a breakdown by kind of item, your best and worst sales,
   and the full list to edit. Sales come from the Containers tab, from removing an item you sold, or from
-  recording one by hand.
+  recording one by hand. The "not priced yet" link lists the items and sales still missing a price, to fill in
+  in one place.
 - **Monthly report**: a month on one page (Profit & Loss > Monthly report) - your value at the start and end, the
   change from price moves alone (items you added or removed don't count as gains or losses), what you bought and
   sold, the items that rose and fell most, and the alerts that went off. Pick any month you have history for;
@@ -197,7 +204,8 @@ install) · **[Download the Windows app](https://github.com/IllyaHanslip/cs2-inv
   the end of the row) to keep it there, even with room to spare - it shows dimmed in the row until you're done, and
   dragging it back among the tabs undoes it (or Alt+↓ and Alt+↑ on a tab) - and **pin** a tab (the pin beside its ×,
   or Alt+P) so it's never moved into More. Only the first nine tabs have number keys; the rest are a click, [ or ],
-  or More ▾ away (there can be 15: the app's 7 and 8 of your own).
+  or More ▾ away (there can be 15: the app's 7 and 8 of your own). Outside the editor, right-click a tab to pin it,
+  keep it in More, rename it, or tour it, or drag a tab out of More ▾ into the row.
   Reset layout puts everything back (and deletes the tabs you've made).
 - **Saved layouts**: the ▾ beside the layout button keeps up to 10 layouts by name ("Daily check", "Selling
   day") to switch between - from its menu, or Shift+L for the next. **Copy code** shares one; paste a code to use it.
@@ -210,6 +218,10 @@ install) · **[Download the Windows app](https://github.com/IllyaHanslip/cs2-inv
 - **A setup guide**: the first time you open the app, a short guide (7 steps) sets up the look, your currency, your
   Steam account, the markets, updating while the app is closed, and notifications. Skip a step, go back one, or
   skip the lot; open it again any time from Settings > Setup guide.
+- **A tour, What's new, and "i" buttons**: a spotlight tour shows what each part does and how to try it (from the
+  guide's end, ?, or Settings; stop part-way and it offers to carry on next time), and **Tour this tab** does just
+  the tab you're on. After an update, What's new shows the highlights once. A faint "i" beside each section's and
+  each tile's name says what it shows - point at it, or click to keep it open (Settings > Appearance turns them off).
 - **Told when a new version is out**: once a day the app asks GitHub for the newest release; when there's one, a
   badge at the top says so and shows what's new. The Windows app can then update itself: **Download and restart**
   asks first, backs your data up, downloads the new version, checks it's exactly the file GitHub published, and

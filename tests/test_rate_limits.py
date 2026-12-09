@@ -129,7 +129,7 @@ def test_never_asked_sooner_than_the_market_says(app):
     assert hours_from_now(refresh._after_run("csfloat", True, found=184, wait=30 * 86400)) == 24   # at most a day
 
 
-def test_rest_times_say_which_day():
+def test_rest_times_say_which_day(app):                                 # (a fresh database: the clock is a setting)
     from datetime import datetime, timedelta, timezone
     now = datetime(2026, 11, 26, 12, 0).astimezone()                    # a Thursday, local time
     assert refresh.local_time(now + timedelta(hours=5, minutes=28), now) == "17:28 today"

@@ -92,9 +92,24 @@ close the window to stop.
   Pointing at More ▾ opens it (as soon as a hidden side would come out). While customising, drag a tab onto More ▾
   to keep it there even with room to spare (dimmed in the row until you're done; drag it back among the tabs to
   undo, or Alt+↓ and Alt+↑), and **pin** a tab (beside its ×, or Alt+P) so it's never moved into More.
+- **Right-click a tab**: Pin to the row (or Unpin), Keep in More (or Back in the row), Rename (for tabs you made),
+  and Show me this tab - each saved at once, with Undo. The same menu is on each tab in More ▾.
+- **Drag a tab out of More ▾** into the row without customising: it goes where you drop it; if the row is full, the
+  tab before it goes into More instead (never a pinned one). Alt+↑ on a tab in More's menu does the same.
 - **The messages, anywhere along an edge**: while customising, drag the messages button along any edge of the
   window (or move it with the arrow keys); it stays there, and pop-ups and the list of recent messages open from it
   towards the middle. Pop-ups while a window's open (Settings, say) show in the same place, not over its buttons.
+- **Messages that pop up** (Settings > Appearance, or right-click the messages button): All, Important only
+  (warnings, errors, and ones with a button, such as Undo), or None, just a count - the rest only add to the number
+  on the button (in the warning colour if one's a warning or an error), and every message is still in the list.
+  Press and hold the messages button to see the list while you hold it; a click still opens and closes it.
+- **A shorter status line**: things that happened at the same time are said once ("Prices and snapshot updated
+  3 hours ago (daily from 12:00 pm)"), so it fits on one line. **Click it** (or press Enter on it) for the details:
+  exact times for Steam, prices, and the snapshot, the daily update (when it last ran and is next due), when prices
+  are next refreshed (with **Refresh prices now**), each market in use (how many prices, the newest and oldest, and
+  whether it's resting), and the exchange rates. An amber dot on the status line means a market needs a look -
+  its newest prices are over a day old, its price file hasn't changed for 3 days, it's resting or not available, or
+  it gave no prices - and the details say which and why.
 - **One message when you're done**: moving things no longer raises a message each time; Done says "Layout saved."
   (if anything changed), and switching to a saved layout names it. While customising, the rest of the page waits:
   + New container, adding items, and exporting say to finish first.
@@ -135,6 +150,19 @@ close the window to stop.
 - **A setup guide**: the first time you open the app, a short guide sets up the look, currency, Steam account,
   markets, updating while the app is closed, and notifications - with Back, Skip this step, and Skip the guide.
   Open it again any time from Settings > Setup guide.
+- **A tour of the app**: a spotlight on each part in turn, saying what it does and how to try it. Start it from the
+  end of the setup guide, the ? window, or Settings (and on the live demo, from its banner). Back and Next (or the
+  arrow keys), Esc to stop; it ends where you started. Stop part-way and next time it offers to **Carry on** or
+  **Start again**. **Tour this tab** (in the ? window, or right-click a tab > Show me this tab) is a short one of
+  just the tab you're on, tabs you made included.
+- **What's new**: after an update, a window shows the new version's highlights once (Settings shows it again).
+- **"i" buttons**: a small, faint "i" beside the name of each section and each tile says what it shows and what's
+  in it. Point at it for a moment (or at a tile's name), or click it to keep it open until you click
+  elsewhere or press Esc. Turn them all off in Settings > Appearance > Info buttons.
+- **Missing prices**: Profit & Loss's "not priced yet" link opens a window listing the items you hold with no market
+  price, and sales missing what you paid or sold for, so you can type the prices in.
+- **The Watchlist's 30 days**: two new columns, how much what you'd pay changed in 30 days and how far it is above its
+  30-day low (both sortable), and a quiet "at its 30-day low" tag (or "at its 30-day high" on items you watch to sell).
 - **Closing the app mid-update**: with "Update while the app is closed" switched on, closing the app while its daily
   update is running lets the update finish in the background (a notification says so) instead of stopping it.
   Switched off, the app asks first, as before.
@@ -142,6 +170,9 @@ close the window to stop.
   follow; Settings opens sooner; and scrolling a page with areas outside the tabs does less work.
 - **Tidier windows**: the "Esc" key hint no longer sits on top of a button beside it (Settings' Setup guide, the
   report's month), and buttons in a listing's or an account's row line up.
+- **Fixes**: Undo puts every view right at once (in v1.5.8, some went on showing the change until a refresh);
+  editing a Profit & Loss entry saves only what you changed, and its dates are checked; recording a purchase or a
+  sale has an Undo; and narrow windows lay out better.
 
 ### v1.5.8
 
@@ -344,12 +375,7 @@ close the window to stop.
   showing twice; they slide away when they go.
 - **Recent messages**: the button in the bottom corner (or press H) lists every message from the last day,
   newest first, with how long ago each came ("25 seconds ago", "3 hours ago"). Its count shows warnings you
-  haven't seen yet. Messages are kept for 24 hours in your browser. **Messages that pop up** (Settings >
-  Appearance): All, Important only (warnings, errors, and ones with a button, such as Undo), or None, just a count -
-  the rest only add to the number on the button (in the warning colour if one's a warning or an error), and every
-  message is still in the list.
-- **A shorter status line**: things that happened at the same time are said once ("Prices and snapshot updated
-  3 hours ago (daily from 12:00 pm)"), so it fits on one line.
+  haven't seen yet. Messages are kept for 24 hours in your browser.
 - **Changes from Steam syncs slide away** when you confirm or dismiss them - one at a time or with "Confirm all
   as set" - or when a later sync settles them; new ones drop in, and the yellow box folds away once the last
   one goes (and comes back the same way after Undo). Counts on the Containers tab and the price-alerts bell
