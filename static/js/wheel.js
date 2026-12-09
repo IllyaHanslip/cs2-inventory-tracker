@@ -1,5 +1,6 @@
 // Scrolling lists (Biggest movers, the Containers tab's changes, the Profit & Loss list, the data
-// tables and lists inside windows): spin the mouse wheel over one and it scrolls to its end, pauses
+// tables and lists inside windows, and what's outside the tabs - at the top, down either side, and at the
+// bottom - when there's more than fits): spin the mouse wheel over one and it scrolls to its end, pauses
 // there for a moment, then - if you're still turning - whatever is around it (the page, or the window
 // it's in) carries on. No need to stop, or to move the pointer, first.
 //
@@ -8,7 +9,10 @@
 // nudged the mouse. Here, turns over these lists are handled by hand instead, with a short glide like
 // the browser's own scrolling. A window's lists never hand on to the page behind the window.
 
-const BOXES = '.movers-card .mover-list ol, .change-list, .pnl-scroll, .data-table-wrap, .dialog .table-scroll, .set-list';
+import { calm } from './util.js';
+
+const BOXES = '.movers-card .mover-list ol, .change-list, .pnl-scroll, .data-table-wrap, .dialog .table-scroll, .set-list, '
+  + '.area-shell > .area, .area-side';
 const GAP = 400;     // ms without a turn: the next turn starts a new run
 const DRIFT = 10;    // px the pointer may move during a run
 const HOLD = 250;    // ms a list rests at its end (you still turning) before what's around it moves on
@@ -17,7 +21,6 @@ const EASE = 0.22;   // share of the way left covered each frame (60 a second)
 
 let run = { at: -Infinity, x: 0, y: 0, box: null, onward: false, scrolled: false, endSince: 0 };
 const glides = new Map();
-const calm = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 const pageBox = () => document.scrollingElement || document.documentElement;
 
 /** Can this box scroll up and down? */
@@ -60,7 +63,7 @@ function glide(el, dy) {
     glides.set(el, g);
   }
   g.aim = Math.min(most(el), Math.max(0, g.aim + dy));
-  if (calm.matches) {
+  if (calm()) {
     el.scrollTop = g.aim;
     glides.delete(el);
     return;

@@ -101,3 +101,31 @@ def test_its_notifications_say_its_on_and_how_to_turn_it_off(app, monkeypatch):
                "VALUES ('manual', 'Recoil Case', 'Recoil Case', 'container', 1, '2026-01-01', '2026-01-01')")
     seen.append(jobs.background_update())
     assert notify.footer == notify.BACKGROUND_FOOTER and "skipped" in seen[0]
+
+
+# --------------------------------------------------------------------------- closing the app mid-update
+def test_closing_mid_update_hands_it_over_only_when_switched_on(client, windows, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(autoupdate.subprocess, "Popen", lambda command, **kw: spawned.append(command))
+    daily = {"kind": "daily", "label": "Daily update", "status": "running"}
+    assert autoupdate.hand_off(daily) is False and spawned == []                  # switched off: the app asks instead
+    windows["task"].update(time="12:00", command=autoupdate.runner()["runner"], args=autoupdate.runner()["args"])
+    autoupdate._seen.update(at=0.0, status=None)
+    assert autoupdate.hand_off({**daily, "kind": "refresh"}) is False             # only the daily update
+    assert autoupdate.hand_off(daily) is True
+    assert spawned[0].endswith("--update --handoff")
+
+
+def test_a_handed_over_update_runs_whatever_the_time(app, monkeypatch):
+    from backend import db
+
+    ran = []
+    monkeypatch.setattr(jobs, "_now", lambda: datetime(2026, 11, 29, 9, 0))      # before 12:00
+    monkeypatch.setattr(jobs, "daily_job", lambda job: ran.append(job.label) or {"complete": True})
+    monkeypatch.setattr(jobs, "_notify_start", lambda kind: ran.append(kind))
+    monkeypatch.setattr(jobs, "_notify_update", lambda complete: None)
+    db.execute("INSERT INTO items (source, market_hash_name, name, category, quantity, created_at, updated_at) "
+               "VALUES ('manual', 'Recoil Case', 'Recoil Case', 'container', 1, '2026-01-01', '2026-01-01')")
+    assert "skipped" in jobs.background_update()                                   # on its own: not before 12:00
+    assert jobs.background_update(handoff=True)["ran"] == "daily update"
+    assert "handoff" in ran                                                        # "Finishing today's update…"

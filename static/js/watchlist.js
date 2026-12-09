@@ -6,14 +6,14 @@
 import { buyReason } from './alerts.js';
 import { api, exportUrl } from './api.js';
 import { chartsAvailable, dataTableHtml, renderLineChart } from './charts.js';
-import { openItemByName, showInItemWindow, suggestNames } from './dialogs.js';
+import { openItemByName, showInItemWindow, suggestNames, tradesShown } from './dialogs.js';
 import { MarketFilter, marketLink } from './market-filter.js';
 import { collapseOut, enterIn, steady } from './motion.js';
 import { applySortWithin } from './sortable.js';
 import { openBulk } from './bulk.js';
 import { doneToast } from './undo.js';
 import { setWatchedNames } from './watch-button.js';
-import { debounce, deltaHtml, esc, longDate, money, number, relTime, state, store, thumbHtml, toast } from './util.js';
+import { debounce, deltaHtml, esc, longDate, money, number, relTime, shortName, state, store, thumbHtml, toast } from './util.js';
 
 const RANGES = ['7d', '30d', '90d', '1y', 'all'];
 const RUNS_PER_DAY = 5;   // the daily update and up to four CSFloat catch-up passes
@@ -42,6 +42,16 @@ function alertsText(w, cur, days) {
 function alertsHtml(w, cur, days) {
   const parts = alertParts(w, cur, days);
   return parts.length ? parts.map((p) => `<span class="nowrap">${esc(p)}</span>`).join(' · ') : 'No alerts';
+}
+
+/** A quiet tag when what you'd pay is at or under its 30-day low, even by a cent - its alert waits
+ *  until it's clearly lower, so a small wobble doesn't set it off. */
+function lowTagHtml(w, days, margin) {
+  if (!w.low_now) return '';
+  const title = `What you'd pay on ${w.best_label} now is ${w.low_now === 'under' ? 'under' : 'level with'} the lowest it was on any of the last ${
+    days} days (that market compared with itself). ${w.use_low ? `Its alert waits until it's clearly lower - ${margin}% under - so a small wobble doesn't set it off.`
+    : `Its "lowest for ${days} days" alert is off.`}`;
+  return `<span class="badge badge-high badge-low" title="${esc(title)}">${w.low_now === 'under' ? 'under' : 'at'} its ${days}-day low</span>`;
 }
 
 function statusHtml(w, cur, days) {
@@ -81,6 +91,12 @@ export class WatchlistView {
       },
     }));
     this.el.table.addEventListener('click', (event) => {
+      if (event.target.closest('[data-clear-search]')) {
+        this.el.search.value = '';
+        this.render();
+        this.el.search.focus();
+        return;
+      }
       const remove = event.target.closest('[data-remove]');
       const row = event.target.closest('tr[data-id]');
       const entry = row && this.data.items.find((w) => String(w.id) === row.dataset.id);
@@ -142,26 +158,32 @@ export class WatchlistView {
       <thead><tr><th class="col-icon"><span class="sr-only">Image</span></th><th data-sort="text" data-key="name">Item</th>
         <th class="num" data-sort="num" data-key="pay" title="The cheapest listing on the markets picked above (Steam: what it sold for on average)">You'd pay</th>
         <th class="num" data-sort="num" data-key="change" title="How the price moved since you added it (or since its alert last went off), on one market compared with itself">Since added</th>
-        <th class="num" data-sort="num" data-key="low" title="The cheapest market's lowest and highest price over the 30 days before today">30-day range</th>
+        <th class="num" data-sort="num" data-key="change30" title="How what you'd pay on the cheapest market moved over 30 days, that market compared with itself">30 days</th>
+        <th class="num" data-sort="num" data-key="low" title="The cheapest market's lowest and highest price over the 30 days before today - sorted by how far above that low it is now">30-day range</th>
         <th data-sort="text" data-key="alerts">Tell me when it's</th><th data-sort="text" data-key="status">Status</th>
         <th><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>${shown.map((w) => this.rowHtml(w, cur)).join('')}</tbody></table></div>`
-      : '<div class="empty"><strong>No matches</strong>Nothing on your watchlist matches that search.</div>';
+      : `<div class="empty"><strong>No matches</strong>Nothing on your watchlist (or your notes on it) matches that search.
+          <button type="button" class="link-btn" data-clear-search>Clear the search</button></div>`;
     applySortWithin(this.el.table);
   }
 
   rowHtml(w, cur) {
     const best = this.cheapest(w);
     const days = this.data.low_days;
-    const range = w.low30 !== null ? `${money(w.low30, cur)} – ${money(w.high30, cur)}`
+    const tag = lowTagHtml(w, days, this.data.margin_pct);
+    const above = !tag && w.above_low_pct !== null ? `<div class="sub" title="How far what you'd pay now is above the lowest it was on any of the last ${days} days">${
+      number(w.above_low_pct, w.above_low_pct < 10 ? 1 : 0)}% above its low</div>` : '';
+    const range = w.low30 !== null ? `${money(w.low30, cur)} – ${money(w.high30, cur)}${tag ? `<div class="sub">${tag}</div>` : above}`
       : `<span class="muted small" title="A 30-day low counts once there are ${this.data.min_history} days of prices">building: ${number(w.history_days)} of ${number(this.data.min_history)} days</span>`;
     return `<tr class="row${w.fired_at && !w.seen ? ' fresh' : ''}" tabindex="0" data-id="${w.id}" title="Show details">
       <td>${thumbHtml({ icon: w.icon, category: 'other' })}</td>
-      <td data-v="${esc(w.name)}">${esc(w.name)}${w.note ? `<div class="wl-note" title="${esc(w.note)}">${esc(w.note)}</div>` : ''}<div class="item-meta">added ${esc(relTime(w.added_at))}${w.owned ? ` · <span class="badge badge-steam">you own ${number(w.owned)}</span>` : ''}</div></td>
+      <td data-v="${esc(w.name)}">${esc(shortName(w.name))}${w.note ? `<div class="wl-note" title="${esc(w.note)}">${esc(w.note)}</div>` : ''}<div class="item-meta">added ${esc(relTime(w.added_at))}${w.owned ? ` · <span class="badge badge-steam">you own ${number(w.owned)}</span>` : ''}</div></td>
       <td class="num strong" data-v="${best ? best.price_base : ''}">${best ? `${money(best.price_base, cur)}<div class="sub">on ${marketLink(best.label, best.url)}</div>`
         : '<span class="muted small" title="No price on the markets picked above yet">—</span>'}</td>
       <td class="num" data-v="${w.change_pct ?? ''}">${w.change_pct !== null ? `${deltaHtml(w.change_pct)}<div class="sub">${esc(w.change_market || '')}</div>` : '<span class="muted">—</span>'}</td>
-      <td class="num" data-v="${w.low30 ?? ''}">${range}</td>
+      <td class="num" data-v="${w.change_30d ?? ''}">${deltaHtml(w.change_30d)}</td>
+      <td class="num" data-v="${w.above_low_pct ?? ''}">${range}</td>
       <td data-v="${esc(alertsText(w, cur, days))}" class="small">${alertsHtml(w, cur, days)}</td>
       <td data-v="${w.fired_at || ''}">${statusHtml(w, cur, days)}</td>
       <td><div class="row-actions-cell"><button type="button" class="icon-btn danger" data-remove="${w.id}"
@@ -241,7 +263,9 @@ export class WatchlistView {
         <div class="panel"><h4>What you'd pay</h4><dl class="kv">
           ${kv('Cheapest now', best ? `${money(best.price_base, cur)} <span class="muted small">on ${marketLink(best.label, best.url)}</span>` : '<span class="muted">no price yet</span>')}
           ${kv('Since you added it', w.change_pct !== null ? `${deltaHtml(w.change_pct)} <span class="muted small">on ${esc(w.change_market || '')}, compared with itself</span>` : '<span class="muted">—</span>')}
-          ${w.low30 !== null ? kv(`Lowest in ${days} days`, money(w.low30, cur)) + kv(`Highest in ${days} days`, money(w.high30, cur))
+          ${kv(`Over ${days} days`, w.change_30d !== null ? `${deltaHtml(w.change_30d)} <span class="muted small">on ${esc(w.best_label || '')}, compared with itself</span>` : '<span class="muted">—</span>')}
+          ${w.low30 !== null ? kv(`Lowest in ${days} days`, `${money(w.low30, cur)}${lowTagHtml(w, days, this.data.margin_pct)
+            || (w.above_low_pct !== null ? ` <span class="muted small">now ${number(w.above_low_pct, w.above_low_pct < 10 ? 1 : 0)}% above it</span>` : '')}`) + kv(`Highest in ${days} days`, money(w.high30, cur))
             : kv(`${days}-day range`, `<span class="muted small">building up: ${number(w.history_days)} of ${number(this.data.min_history)} days of prices</span>`)}
         </dl></div>
         <div class="panel wl-alerts" id="wl-alerts"></div>
@@ -262,9 +286,11 @@ export class WatchlistView {
           : '<p class="muted">No market has a price for it yet: it gets one with the next price refresh.</p>'}</div>
       <div class="panel">
         <div class="card-head"><h4>Price history <span class="muted small">what you'd have paid</span></h4>
+          <span class="chart-tools"><label class="check small trades-toggle" id="wl-trades-toggle" hidden title="Markers on the chart where you bought (▲) and sold (▼), at the price each">
+          <input type="checkbox" id="wl-trades"> What I paid and sold for</label>
           <div class="segmented" id="wl-ranges" role="group" aria-label="History range">
             ${RANGES.map((r) => `<button type="button" data-range="${r}">${r === 'all' ? 'All' : r.toUpperCase()}</button>`).join('')}
-          </div></div>
+          </div></span></div>
         <div class="chart-wrap small"><canvas id="wl-chart" role="img" aria-label="What you'd have paid on each market, day by day"></canvas>
           <div class="chart-empty" id="wl-chart-empty" hidden></div></div>
         <details class="data-details" id="wl-table-details"><summary>Show data table</summary>
@@ -299,6 +325,10 @@ export class WatchlistView {
       this.loadHistory(w);
     });
     body.querySelector('#wl-table-details').addEventListener('toggle', () => this.renderHistoryTable());
+    body.querySelector('#wl-trades').addEventListener('change', (event) => {
+      store.set('chart:trades', event.target.checked);
+      this.loadHistory(w);
+    });
     this.loadHistory(w);
   }
 
@@ -330,7 +360,7 @@ export class WatchlistView {
           ${this.data.drops.map((p) => `<option value="${p}"${p === w.drop_pct ? ' selected' : ''}>down ${p}%</option>`).join('')}</select>
         <label class="check"><input type="checkbox" name="low"${w.use_low ? ' checked' : ''}> or its lowest for ${days} days</label>
         <label class="field-inline">or at or below <input class="input wl-target" name="target" type="number" min="0" step="any"
-          inputmode="decimal" value="${w.target ? Math.round(w.target * 100) / 100 : ''}" placeholder="price" aria-label="A price (${esc(cur)})"> ${esc(cur)}</label>
+          inputmode="decimal" value="${w.target ? Number(w.target.toFixed(4)) : ''}" placeholder="price" aria-label="A price (${esc(cur)})"> ${esc(cur)}</label>
         <button type="submit" class="btn btn-small btn-primary">Save</button>
         ${w.target && w.target_fired_at ? '<button type="button" class="btn btn-small" data-rearm>Turn the price alert on again</button>' : ''}
       </form>
@@ -382,7 +412,7 @@ export class WatchlistView {
       series: [{ label: 'Cheapest', values: leaders.map((l) => (l ? l.v : null)) }, ...markets.map((s) => ({ label: s.label, values: s.values }))] };
     if (this.chart && this.chart.canvas !== canvas) { this.chart.destroy(); this.chart = null; }
     this.chart = renderLineChart(this.chart, canvas, {
-      labels: h.labels, currency: h.currency, manualKeys,
+      labels: h.labels, currency: h.currency, manualKeys, trades: tradesShown('wl-trades', h.trades),
       series: [{ key: 'valuation', label: 'Cheapest', values: leaders.map((l) => (l ? l.v : null)), leaders: leaders.map((l) => (l ? l.m : null)), leaderLabels: labels },
         ...markets.map((s) => ({ key: s.market, label: s.label, values: s.values }))],
     });

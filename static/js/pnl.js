@@ -6,11 +6,12 @@ import { api, exportUrl } from './api.js';
 import { chartsAvailable, dataTableHtml, renderLineChart } from './charts.js';
 import { confirmDialog, openItem, showInItemWindow, suggestNames } from './dialogs.js';
 import { markClean, protectForm } from './guard.js';
-import { collapseOut, steady } from './motion.js';
+import { openMissing } from './missing.js';
+import { collapseOut, enterIn, steady } from './motion.js';
 import { applySortWithin } from './sortable.js';
 import { doneToast } from './undo.js';
 import { watchAct, watchButtonHtml } from './watch-button.js';
-import { deltaHtml, esc, longDate, money, number, store, thumbHtml, toast } from './util.js';
+import { deltaHtml, esc, longDate, money, number, shortName, state, store, thumbHtml, tileHtml, toast, todayIso } from './util.js';
 
 const MODES = {
   profit: { label: 'Actual profit', chart: 'Actual profit so far' },
@@ -53,14 +54,20 @@ export class PnlView {
     this.el.search.addEventListener('input', () => { this.filter.q = this.el.search.value.trim().toLowerCase(); this.renderTable(); });
     this.el.details.addEventListener('toggle', () => this.renderChartTable());
     root.querySelector('#pnl-export').href = exportUrl('ledger');
-    root.querySelector('#pnl-add-in').addEventListener('click', () => openEntry({ kind: 'in' }, () => this.reload()));
-    root.querySelector('#pnl-add-out').addEventListener('click', () => openEntry({ kind: 'out' }, () => this.reload()));
+    root.querySelector('#pnl-add-in').addEventListener('click', () => openEntry({ kind: 'in' }, (id) => this.reload(id), this.data?.currency));
+    root.querySelector('#pnl-add-out').addEventListener('click', () => openEntry({ kind: 'out' }, (id) => this.reload(id), this.data?.currency));
     this.el.table.addEventListener('click', (event) => {
+      if (event.target.closest('[data-act="show-all"]')) {
+        this.filter = { kind: '', q: '' };
+        this.el.search.value = '';
+        this.renderTable();
+        return;
+      }
       const button = event.target.closest('[data-act]');
       const row = event.target.closest('tr[data-id]');
       const entry = this.data.entries.find((e) => String(e.id) === (button || row)?.dataset.id);
       if (!entry) return;
-      if (button?.dataset.act === 'edit') openEntry(entry, () => this.reload());
+      if (button?.dataset.act === 'edit') openEntry(entry, () => this.reload(), this.data.currency);
       else if (button?.dataset.act === 'delete') this.remove(entry);
       else if (!button && !event.target.closest('a')) this.show(entry);   // anywhere else on the row: its details
     });
@@ -68,6 +75,11 @@ export class PnlView {
       if (event.key !== 'Enter' || !event.target.matches('tr[data-id]')) return;
       const entry = this.data.entries.find((e) => String(e.id) === event.target.dataset.id);
       if (entry) this.show(entry);
+    });
+    // "N not priced yet" and "N sales missing a price": the window to fill them in.
+    this.el.stats.addEventListener('click', (event) => {
+      const link = event.target.closest('[data-missing]');
+      if (link) openMissing({ part: link.dataset.missing, done: () => this.reload() });
     });
     // Best and worst sales open the same view.
     this.el.best.addEventListener('click', (event) => {
@@ -77,11 +89,13 @@ export class PnlView {
     });
   }
 
-  async reload() {
+  /** ``added``: an entry just recorded, to show arriving. */
+  async reload(added = null) {
     try {
       this.data = await api('/ledger');
       this.loaded = true;
       this.render();
+      if (added) enterIn(this.el.table.querySelector(`tr.row[data-id="${added}"]`));
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -155,17 +169,27 @@ export class PnlView {
 
   renderStats() {
     const { counts: c, totals: t, holding: h, currency: cur } = this.data;
-    const tile = (label, value, foot) => `<div class="stat"><div class="stat-label">${esc(label)}</div>
-      <div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></div>`;
+    const tile = (label, value, foot, about) => tileHtml(label, value, foot, { about });
     this.el.stats.innerHTML = [
-      tile('Bought', number(c.in), `<span>${number(c.in_priced)} with a price · ${money(t.spent.value, cur)}</span>`),
-      tile('Sold', number(c.out), `<span>${number(c.out_priced)} with a price · ${money(t.gained.sold_for, cur)}</span>`),
+      tile('Bought', number(c.in), `<span>${number(c.in_priced)} with a price · ${money(t.spent.value, cur)}</span>`,
+        'Every item you\'ve recorded buying (each copy counted), how many of them have a price, and what those cost all together.'),
+      tile('Sold', number(c.out), `<span>${number(c.out_priced)} with a price · ${money(t.gained.sold_for, cur)}</span>`,
+        'Every item you\'ve recorded selling (each copy counted), how many of them have a price, and what those sold for all together.'),
       tile('Actual profit', `<span class="${tone(t.profit.value)}">${signed(t.profit.value, cur)}</span>`,
-        `<span>${number(t.profit.items)} sold with both prices</span>`),
+        `<span>${number(t.profit.items)} sold with both prices${c.out_missing ? ` · <button type="button" class="link-btn" data-missing="sales"
+          title="Fill in what they sold for or what you paid">${number(c.out_missing)} sale${c.out_missing === 1 ? '' : 's'} missing a price</button>` : ''}</span>`,
+        'What you made or lost on the items you sold where you gave both what you paid and what it sold for.\n'
+          + `A sale missing either price isn't counted${c.out_missing ? ' - the link under the figure fills them in' : ''}.`),
       tile('Money gained', `<span class="${tone(t.gained.value)}">${signed(t.gained.value, cur)}</span>`,
-        `<span>everything sold with a price</span>`),
+        `<span>everything sold with a price</span>`,
+        'Everything you\'ve sold for, on the sales with a price - whatever you paid for them.'),
       tile('Still holding', h ? `<span class="${tone(h.profit)}">${signed(h.profit, cur)}</span>` : '—',
-        h ? `<span>if sold now · items you paid ${money(h.cost, cur)} for</span>` : '<span>items you hold with a purchase price</span>'),
+        h ? `<span>if sold now · items you paid ${money(h.cost, cur)} for${h.unpriced
+          ? ` · <button type="button" class="link-btn" data-missing="held" title="No market price yet, so counted as worth what you paid - give your own">${
+            number(h.unpriced)} not priced yet</button>` : ''}</span>`
+          : '<span>items you hold with a purchase price</span>',
+        'If you sold now what you still hold and gave a purchase price for: what you\'d make or lose after fees, against what you paid.\n'
+          + `An item with no market price yet counts as worth what you paid${h?.unpriced ? ' - the link under the figure lets you give your own' : ''}.`),
     ].join('');
   }
 
@@ -188,7 +212,7 @@ export class PnlView {
     const { best, worst, currency: cur } = this.data;
     const list = (rows, title, empty) => `<div class="mover-list"><h3>${title}</h3>${rows.length ? `<ol>${rows.map((e) => `
       <li><button type="button" class="mover" data-id="${e.id}" title="Show details">${thumbHtml({ icon: e.icon, category: 'other' })}
-        <span class="mover-name">${esc(e.name)}${e.quantity > 1 ? ` <span class="muted small">×${number(e.quantity)}</span>` : ''}</span>
+        <span class="mover-name">${esc(shortName(e.name))}${e.quantity > 1 ? ` <span class="muted small">×${number(e.quantity)}</span>` : ''}</span>
         <span class="mover-change"><span class="${tone(e.profit)}">${signed(e.profit, cur)}</span>
           <span class="sub">${money(e.cost, cur)} → ${money(e.price, cur)}</span></span></button></li>`).join('')}</ol>`
       : `<p class="muted small">${empty}</p>`}</div>`;
@@ -224,6 +248,10 @@ export class PnlView {
           <button type="button" class="link-btn small danger-text" data-act="delete" data-id="${e.id}">Delete</button></div></td>
       </tr>`).join('')}</tbody></table></div>
       <p class="hint">Profit is shown where a sale has both what you paid and what you got; Edit an entry to add a missing price.</p>`
+      : entries.length ? `<div class="empty"><strong>No entries match</strong>${q
+          ? `Nothing ${kind === 'in' ? 'bought ' : kind === 'out' ? 'sold ' : ''}with “${esc(this.el.search.value.trim())}” in its name.`
+          : `Nothing ${kind === 'in' ? 'bought' : 'sold'} yet.`}
+          <button type="button" class="link-btn" data-act="show-all">Show every entry</button></div>`
       : `<div class="empty"><strong>Nothing here yet</strong>Items you buy or sell show up here: confirm them on the Containers
           tab after a Steam sync, give a purchase price when you add an item, or record one with the buttons above.</div>`;
     applySortWithin(this.el.table);
@@ -272,7 +300,7 @@ export class PnlView {
   entryAction(act, entry) {
     if (act === 'entry-edit') {
       document.getElementById('item-dialog').close();
-      openEntry(entry, () => this.reload());
+      openEntry(entry, () => this.reload(), this.data.currency);
     } else if (act === 'entry-delete') {
       document.getElementById('item-dialog').close();
       this.remove(entry);
@@ -288,7 +316,7 @@ export class PnlView {
     if (!ok) return;
     try {
       const result = await api(`/ledger/${entry.id}`, { method: 'DELETE' });
-      await collapseOut(this.root.querySelector(`tr.row[data-id="${entry.id}"]`));   // slides away first
+      await collapseOut(document.querySelector(`#pnl-table tr.row[data-id="${entry.id}"]`));   // slides away first
       doneToast(`Deleted the entry for ${number(entry.quantity)} × ${entry.name}.`, result.undo);
       await this.reload();
     } catch (error) {
@@ -384,7 +412,7 @@ function dealHtml(entry, history, cur) {
 // ---------------------------------------------------------------------------
 let entryReady = false;
 
-function openEntry(entry, done) {
+function openEntry(entry, done, currency = null) {
   const dialog = document.getElementById('pnl-dialog');
   const form = document.getElementById('pnl-form');
   if (!entryReady) {
@@ -394,31 +422,44 @@ function openEntry(entry, done) {
   }
   const editing = Boolean(entry.id);
   const out = entry.kind === 'out';
+  const cur = currency || state.currency;
+  // A price as it reads in the box: converted prices can have long tails (12.3456789 -> 12.3457).
+  const priceText = (value) => (value === null || value === undefined ? '' : String(Number(Number(value).toFixed(4))));
   document.getElementById('pnl-title').textContent = `${editing ? 'Edit' : 'Record'} ${out ? 'a sale' : 'a purchase'}`;
   form.reset();
   form.elements.name.value = entry.name || '';
   form.elements.name.disabled = editing;
   form.elements.quantity.value = entry.quantity || 1;
-  form.elements.price.value = entry.price ?? '';
-  form.elements.cost.value = entry.cost ?? '';
-  form.elements.date.value = (entry.happened_at || new Date().toISOString()).slice(0, 10);
-  document.getElementById('pnl-price-label').textContent = out ? 'Sold for (each)' : 'Paid (each)';
+  form.elements.price.value = priceText(entry.price);
+  form.elements.cost.value = priceText(entry.cost);
+  form.elements.date.value = entry.happened_at ? entry.happened_at.slice(0, 10) : todayIso();
+  form.elements.date.max = todayIso();
+  const before = { quantity: form.elements.quantity.value, price: form.elements.price.value, cost: form.elements.cost.value,
+    date: form.elements.date.value };
+  document.getElementById('pnl-price-label').textContent = `${out ? 'Sold for' : 'Paid'} (each, ${cur})`;
+  document.getElementById('pnl-cost-label').textContent = `What you paid (each, ${cur})`;
   document.getElementById('pnl-cost-field').hidden = !out;
   const error = document.getElementById('pnl-error');
   error.hidden = true;
   form.onsubmit = async (event) => {
     event.preventDefault();
-    const body = {
-      kind: entry.kind, name: form.elements.name.value.trim(), quantity: form.elements.quantity.value,
-      price: form.elements.price.value === '' ? null : form.elements.price.value,
-      cost: form.elements.cost.value === '' ? null : form.elements.cost.value, date: form.elements.date.value,
-    };
+    const now = { quantity: form.elements.quantity.value, price: form.elements.price.value.trim(), cost: form.elements.cost.value.trim(),
+      date: form.elements.date.value };
+    const body = { kind: entry.kind, name: form.elements.name.value.trim() };
+    // Editing sends only what changed: an untouched price keeps its own currency and every decimal, and
+    // an untouched date keeps the entry's time of day (and so its place among that day's entries).
+    for (const key of ['quantity', 'price', 'cost', 'date']) {
+      if (editing && now[key] === before[key]) continue;
+      if (key === 'cost' && !out) continue;
+      body[key] = (key === 'price' || key === 'cost') && now[key] === '' ? null : now[key];
+    }
+    if (editing && Object.keys(body).length === 2) { dialog.close(); return; }   // (nothing changed)
     try {
       const result = editing ? await api(`/ledger/${entry.id}`, { method: 'PUT', body }) : await api('/ledger', { method: 'POST', body });
       dialog.close();
       if (editing) doneToast('Entry updated.', result.undo);
-      else toast('Recorded.', 'ok');
-      await done();
+      else doneToast(`Recorded: ${out ? 'sold' : 'bought'} ${number(Number(now.quantity) || 1)} × ${body.name}.`, result.undo);
+      await done(editing ? null : result.id);
     } catch (err) {
       error.textContent = err.message;
       error.hidden = false;

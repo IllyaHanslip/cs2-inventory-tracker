@@ -135,6 +135,21 @@ def at_extreme(prices: dict[str, dict[str, Any]], extremes: dict[str, dict[str, 
     return market if prices[market]["value"] < found["low_listed"] / HIGH_MARGIN else None
 
 
+def margin_pct() -> float:
+    """How far past a 30-day high or low a price must be to set an alert off, in %."""
+    return round((HIGH_MARGIN - 1) * 100, 2)
+
+
+def against(now: float | None, mark: float | None) -> str | None:
+    """Where a price is compared with a 30-day high or low: "over", "level" (within a hair, as
+    converting currencies can leave a fraction of a cent) or "under". None without both."""
+    if now is None or mark is None or mark <= 0:
+        return None
+    if now > mark * 1.0005:
+        return "over"
+    return "under" if now < mark * 0.9995 else "level"
+
+
 def extremes(names: list[str], valuator) -> dict[str, dict[str, dict[str, float]]]:
     from . import history
 
@@ -191,7 +206,7 @@ def watches(valuator, name: str | None = None) -> list[dict[str, Any]]:
                     + " ORDER BY fired_at IS NULL, fired_at DESC, id DESC", (name,) if name else ())
     if not rows:
         return []
-    found = extremes([r["market_hash_name"] for r in rows if r["use_high"]], valuator)
+    found = extremes([r["market_hash_name"] for r in rows], valuator)   # (its high is shown even with its alert off)
     icons = images.lookup({r["market_hash_name"] for r in rows})
     fx = valuator.fx
     out = []
@@ -211,6 +226,9 @@ def watches(valuator, name: str | None = None) -> list[dict[str, Any]]:
             "target": base * (1 + row["rise_pct"] / 100) if base else None,
             "high": high["high"] if high and high["days"] >= HIGH_MIN_HISTORY else None,
             "high_days": high["days"] if high else 0,
+            # at or over the 30-day high, even by a cent (its alert waits until it's clearly higher)
+            "high_now": ({"over": "over", "level": "at"}.get(against(prices[best]["value"], high["high"]))
+                         if best and high and high["days"] >= HIGH_MIN_HISTORY else None),
             "fired_at": row["fired_at"], "fired_reason": row["fired_reason"],
             "fired_value": (fx.convert(row["fired_value"], row["currency"], valuator.base)
                             if row["fired_value"] is not None else None),
@@ -485,15 +503,20 @@ def listing(valuator, name: str | None = None) -> dict[str, Any]:
         })
     from . import watchlist
 
+    from . import listings
+
     watched = watches(valuator, name)
     falling = falls(valuator, name)
-    buying = [] if name else [w for w in watchlist.rows(valuator) if w["fired_at"]]   # (the rest: on its tab)
+    selling = [] if name or not listings.enabled() else [r for r in listings.rows(valuator) if r["fired_at"]]
+    buying = [] if name else [w for w in watchlist.rows(valuator, month=False) if w["fired_at"]]   # (the rest: on its tab)
     return {"currency": valuator.base, "alerts": out, "watches": watched, "falls": falling, "watchlist": buying,
             "fall_all": fall_all_summary(), "history": fired_history(name=name, limit=5)["entries"] if name else [],
+            "listings": selling,
             "rises": list(RISES), "default_rise": DEFAULT_RISE, "fall_choices": list(FALLS),
-            "default_fall": DEFAULT_FALL, "high_days": HIGH_DAYS,
+            "default_fall": DEFAULT_FALL, "high_days": HIGH_DAYS, "margin_pct": margin_pct(),
             "unseen": sum(1 for a in out if a["triggered_at"] and not a["seen"])
             + sum(1 for w in watched + falling if w["fired_at"] and not w["seen"])
+            + sum(1 for w in selling if not w["seen"])
             + sum(1 for w in buying if not w["seen"])}
 
 
@@ -501,6 +524,7 @@ def unseen_count() -> int:
     row = db.query_one("SELECT (SELECT COUNT(*) FROM price_alerts WHERE triggered_at IS NOT NULL AND seen = 0) + "
                        "(SELECT COUNT(*) FROM sell_watches WHERE fired_at IS NOT NULL AND seen = 0) + "
                        "(SELECT COUNT(*) FROM fall_watches WHERE fired_at IS NOT NULL AND seen = 0 AND off = 0) + "
+                       "(SELECT COUNT(*) FROM listings WHERE status = 'listed' AND fired_at IS NOT NULL AND seen = 0) + "
                        "(SELECT COUNT(*) FROM watchlist WHERE fired_at IS NOT NULL AND seen = 0) AS n")
     return int(row["n"]) if row else 0
 
@@ -510,7 +534,8 @@ def check(valuator=None) -> list[dict[str, Any]]:
     that's up enough (see check_watches). Returns the ones set off now."""
     waiting = db.query("SELECT * FROM price_alerts WHERE triggered_at IS NULL")
     if not waiting and not settings.get_all()["fall_all"]["on"] and not db.query_one(
-            "SELECT 1 FROM sell_watches UNION ALL SELECT 1 FROM fall_watches UNION ALL SELECT 1 FROM watchlist LIMIT 1"):
+            "SELECT 1 FROM sell_watches UNION ALL SELECT 1 FROM fall_watches UNION ALL SELECT 1 FROM watchlist "
+            "UNION ALL SELECT 1 FROM listings WHERE status = 'listed' LIMIT 1"):
         return []
     if valuator is None:
         from .valuation import Valuator
@@ -533,8 +558,10 @@ def check(valuator=None) -> list[dict[str, Any]]:
                           "price": row["price"], "value": value, "currency": row["currency"]})
     from . import watchlist
 
+    from . import listings
+
     sync_auto_falls(valuator)
-    fired = fired + check_watches(valuator) + check_falls(valuator) + watchlist.check(valuator)
+    fired = fired + check_watches(valuator) + check_falls(valuator) + watchlist.check(valuator) + listings.check(valuator)
     log_fired(fired)
     return fired
 
@@ -595,10 +622,23 @@ def clear_history() -> int:
 
 
 def notify_fired(fired: list[dict[str, Any]]) -> None:
-    """A Windows notification for alerts that just went off (never breaks the refresh)."""
+    """A Windows notification for alerts that just went off (never breaks the refresh) - listings
+    in one of their own (their own switch in Settings)."""
     if not fired:
         return
-    from . import notify
+    from . import listings, notify
+
+    selling = [a for a in fired if a.get("kind") == "listing"]
+    fired = [a for a in fired if a.get("kind") != "listing"]
+    if selling:
+        try:
+            title = (f"Undercut: {selling[0]['name']}" if "undercut" in selling[0]["reasons"] else f"Still listed: {selling[0]['name']}") \
+                if len(selling) == 1 else f"{len(selling)} of your listings need a look"
+            notify.toast(title, [f"{a['name']}: {listings.listing_reason(a, _money)}" for a in selling[:2]], kind="listings")
+        except Exception:  # noqa: BLE001
+            log.exception("Couldn't show the listings notification")
+    if not fired:
+        return
 
     def line(a):
         if a.get("kind") == "sell":
@@ -674,4 +714,5 @@ def mark_seen() -> None:
     db.execute("UPDATE price_alerts SET seen = 1 WHERE triggered_at IS NOT NULL AND seen = 0")
     db.execute("UPDATE sell_watches SET seen = 1 WHERE fired_at IS NOT NULL AND seen = 0")
     db.execute("UPDATE fall_watches SET seen = 1 WHERE fired_at IS NOT NULL AND seen = 0")
+    db.execute("UPDATE listings SET seen = 1 WHERE fired_at IS NOT NULL AND seen = 0")
     db.execute("UPDATE watchlist SET seen = 1 WHERE fired_at IS NOT NULL AND seen = 0")

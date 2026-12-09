@@ -63,20 +63,26 @@ function filterCategory(item) {
   return item.category === 'container' && (item.is_storage || item.contents_count > 0) ? 'storage' : item.category;
 }
 
+/** One of the accounts (or "manual": the items added by hand), as the app picks them. */
+function inAccount(item, account) {
+  return account === 'manual' ? item.source === 'manual' : item.source === 'steam' && item.steam_id === account;
+}
+
 function filterItems(data, params) {
   const categories = (params.category || '').split(',').filter(Boolean);
   const search = (params.q || '').trim().toLowerCase();
   const showContents = params.contents !== 'hide';
   const plain = categories.filter((c) => c !== 'in_container');
-  const items = data.items.filter((item) => {
+  const all = params.account ? data.items.filter((item) => inAccount(item, params.account)) : data.items;
+  const items = all.filter((item) => {
     if (!showContents && !categories.includes('in_container') && !search && item.container_id !== null) return false;
     if (categories.length && !(plain.includes(filterCategory(item)) || (categories.includes('in_container') && item.container_id !== null))) return false;
     return search.split(/\s+/).filter(Boolean).every((term) => searchText(item).includes(term));
   });
-  const listed = showContents ? data.items : data.items.filter((i) => i.container_id === null);
+  const listed = showContents ? all : all.filter((i) => i.container_id === null);
   const counts = {};
   for (const item of listed) counts[filterCategory(item)] = (counts[filterCategory(item)] || 0) + 1;
-  counts.in_container = data.items.filter((i) => i.container_id !== null).length;
+  counts.in_container = all.filter((i) => i.container_id !== null).length;
   return { ...data, counts, items };
 }
 
@@ -177,6 +183,16 @@ async function demoWrite(path, body = {}) {
     }
     return { result: { id: Number(match[1]), action: body.action }, pending: (await pendingChanges()).changes.length, undo: token };
   }
+  if (path.startsWith('/listings')) {
+    throw new DemoError('The read-only demo can\'t note listings - in the app you note where you\'ve listed something, and hear when someone lists cheaper.');
+  }
+  // The theme, the look, the layout, and saved layouts stay in your browser (the page keeps them there itself).
+  if (path === '/settings' && body && Object.keys(body).length && Object.keys(body).every((k) => ['theme', 'appearance', 'layout', 'saved_layouts'].includes(k))) {
+    return { settings: { ...body } };
+  }
+  if (path.startsWith('/appearance/picture')) {
+    throw new DemoError('Your own background picture works in the app itself - the live demo has nowhere to keep one.');
+  }
   if (path.startsWith('/alerts') || path.startsWith('/watches') || path.startsWith('/falls')) {
     throw new DemoError('Price alerts can\'t be set in the read-only demo - in the app you\'re told (here and with a Windows notification) when an item reaches your price.');
   }
@@ -201,6 +217,17 @@ export async function demoApi(path, { method = 'GET', params = {}, body } = {}) 
   if (path === '/jobs/current') return { job: null };
   if (path === '/autoupdate') return { supported: false, on: false };   // (the app's own, on Windows)
   if (path === '/falls/values') return load('fall-values.json');
+  if (path === '/update') return { checking: false, newer: false };
+  if (path === '/accounts') return load('accounts.json');
+  if (path === '/listings') {
+    const data = await load('listings.json');
+    return params.name ? { ...data, listings: data.listings.filter((l) => l.name === params.name) } : data;
+  }
+  if (path === '/report') {
+    const index = await load('report-index.json');
+    const data = await load(`report-${params.month && index.months.includes(params.month) ? params.month : index.months[0]}.json`);
+    return { ...data, months: index.months };          // (the demo keeps the last few months)
+  }
   if (path === '/alerts/history') {
     const data = await load('alert-history.json');
     return params.name ? { ...data, entries: data.entries.filter((e) => e.name === params.name) } : data;
@@ -208,6 +235,7 @@ export async function demoApi(path, { method = 'GET', params = {}, body } = {}) 
   if (path === '/names') return { names: [] };
   if (path === '/changes') return pendingChanges();
   if (path === '/ledger') return loadState('ledger.json');
+  if (path === '/ledger/missing') return loadState('ledger-missing.json');
   if (path === '/sets') return load('sets.json');
   if (path === '/sets/items') {
     const { sets } = await load('sets.json');
@@ -253,8 +281,12 @@ export function demoExportPath(scope) {
 export function showDemoBanner() {
   const banner = document.createElement('div');
   banner.className = 'demo-banner';
-  banner.innerHTML = 'Live demo with a <strong>made-up inventory</strong> and synthetic prices - on the Containers tab you can '
-    + 'try confirming the changes (and undoing them) and the "Values from" switch, but nothing else changes. '
+  banner.innerHTML = 'Live demo with a <strong>made-up inventory</strong> and synthetic prices - try confirming the changes on the '
+    + 'Containers tab, "Values from", the themes, and Customise layout (kept in this browser). '
+    + '<button type="button" class="btn btn-small demo-tour" id="demo-tour">Take the tour</button> '
     + '<a href="https://github.com/IllyaHanslip/cs2-inventory-tracker" rel="noopener">Get the app on GitHub</a> to track your own items.';
   document.body.prepend(banner);
+  banner.querySelector('#demo-tour').addEventListener('click', async () => {
+    (await import('./tour.js')).startTour({ from: 'demo' });
+  });
 }

@@ -319,6 +319,32 @@ CREATE TABLE IF NOT EXISTS alert_log (
     detail           TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_alert_log_name ON alert_log(market_hash_name, fired_at);
+
+-- "Listed for sale": what you've put up for sale, where and at what price (base currency when
+-- listed, in ``currency``), so the app can tell you when a cheaper listing turns up on that market,
+-- or it's been up a week. status: listed / sold / removed. claimed: how many of a sold Steam item a
+-- sync has since seen leave (so it isn't asked about again).
+CREATE TABLE IF NOT EXISTS listings (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_hash_name TEXT NOT NULL,
+    item_id          INTEGER,
+    market           TEXT NOT NULL,
+    price            REAL NOT NULL,
+    currency         TEXT NOT NULL,
+    quantity         INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
+    url              TEXT,
+    listed_at        TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'listed',
+    sold_at          TEXT,
+    sold_price       REAL,
+    claimed          INTEGER NOT NULL DEFAULT 0,
+    undercut_at      TEXT,
+    undercut_price   REAL,               -- the cheaper listing it was last told about (base currency then)
+    reminded_at      TEXT,
+    fired_at         TEXT,
+    seen             INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status, market_hash_name);
 """
 
 

@@ -114,6 +114,7 @@ def summary(holding: dict[str, Any] | None = None) -> dict[str, Any]:
     counts = {
         "in": sum(r["quantity"] for r in ins), "in_priced": sum(r["quantity"] for r in spent_rows),
         "out": sum(r["quantity"] for r in outs), "out_priced": sum(r["quantity"] for r in gained_rows),
+        "out_missing": sum(1 for r in outs if r["price"] is None or r["cost"] is None),    # (sales, to fill in)
     }
 
     # Month by month, for each way of looking at it.

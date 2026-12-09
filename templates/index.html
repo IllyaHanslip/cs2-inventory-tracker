@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CS2 Inventory Intelligence</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23171a21'/%3E%3Cpath d='M7 22l6-7 5 4 7-9' stroke='%233987e5' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"
           integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ"
@@ -12,9 +13,14 @@
   <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 </head>
 <body>
+<!-- The page's own background behind the bars that stay on screen (layout.js): so the bars look see-through, but
+     what scrolls under them doesn't show through. -->
+<div class="cover" id="cover-hi" aria-hidden="true"><i></i></div>
+<div class="cover" id="cover-top" aria-hidden="true"><i></i></div>
+<div class="cover" id="cover-bottom" aria-hidden="true"><i></i></div>
 <header class="topbar">
   <div class="brand">
-    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1d212a"/><path d="M7 22l6-7 5 4 7-9" stroke="#3987e5" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="7" style="fill: var(--surface-2)"/><path d="M7 22l6-7 5 4 7-9" style="stroke: var(--accent)" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
     <span class="brand-name">CS2 Inventory Intelligence</span>
     {% if demo %}<span class="badge badge-demo" title="Synthetic data - not a real inventory or real prices">Demo data</span>{% endif %}
   </div>
@@ -24,11 +30,26 @@
     <button type="submit" class="btn btn-primary" data-shortcut="S">Sync Steam</button>
   </form>
   <div class="topbar-actions">
+    <button id="update-badge" class="update-badge" type="button" hidden title="A new version is out - see what's new"></button>
     <button id="refresh-btn" class="btn" type="button" data-shortcut="R" title="Fetch the latest prices from every enabled market (Shift+R: every price, even recent ones)">Refresh prices</button>
     <button id="alerts-btn" class="btn btn-icon" type="button" data-shortcut="B" aria-label="Price alerts" title="Price alerts">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
       <span class="icon-count" id="alerts-count" hidden></span>
     </button>
+    <button id="private-btn" class="btn btn-icon private-btn" type="button" data-shortcut="P" aria-pressed="false" aria-label="Hide amounts" title="Hide amounts - for a screenshot or a shared screen">
+      <svg class="eye-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      <svg class="eye-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.1 3.9M6.6 6.6C3.9 8.3 2 12 2 12s3.6 7 10 7a10 10 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+    </button>
+    <div class="layout-split" role="group" aria-label="Layout">
+      <button id="layout-btn" class="btn btn-icon layout-btn" type="button" data-shortcut="L" aria-pressed="false" aria-label="Customise layout"
+        title="Customise layout: move, resize, remove, or hide sections, the tiles, and the tabs - inside a tab, or outside the tabs to see on every tab">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9.5 4v16M9.5 11.5H21"/></svg>
+      </button>
+      <button id="layouts-btn" class="btn btn-icon layouts-btn" type="button" popovertarget="layouts-menu" aria-haspopup="dialog" aria-expanded="false"
+        aria-label="Saved layouts" title="Layouts you've saved by name, to switch between (Shift+L switches to the next)">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+      </button>
+    </div>
     <button id="keys-btn" class="btn btn-icon" type="button" data-shortcut="?" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>
     </button>
@@ -45,36 +66,95 @@
   <button id="job-cancel" class="btn btn-small" type="button">Cancel</button>
 </div>
 
-<main class="container">
-  <div class="basis-bar">
-    <span class="filter-label" id="basis-label">Values from</span>
-    <div class="segmented" id="basis-switch" role="group" aria-labelledby="basis-label">
-      <button type="button" data-cash="0" aria-keyshortcuts="W"
-        title="Every market counts, Steam included - though Steam pays into your Steam Wallet, which can't be withdrawn (Shortcut: W)">All markets</button>
-      <button type="button" data-cash="1" aria-keyshortcuts="W"
-        title="Only markets you can withdraw money from set prices and values; Steam is still shown, greyed and listed last (Shortcut: W)">Cash-out markets only</button>
+<main class="container page" id="page">
+  <div class="layout-bar" id="layout-bar" hidden>
+    <div class="layout-row">
+      <span class="layout-text"><strong>Customising the layout.</strong><span class="layout-more"> Drag anything by its bar: into this tab, or outside the
+        tabs (at the top, down either side, or at the bottom) to see it on every tab. Drag a section's right edge to resize it,
+        and a side's inner edge to widen it. × removes one; it waits below, to drag back.</span></span>
+      <button type="button" class="btn btn-small" id="layout-templates-btn" aria-expanded="true" aria-controls="layout-templates-box"
+        title="Show or hide the templates">Templates</button>
+      <button type="button" class="btn btn-small" id="layout-undo" disabled title="Undo the last layout change (Ctrl+Z)">↶ Undo</button>
+      <button type="button" class="btn btn-small" id="layout-reset">Reset layout</button>
+      <button type="button" class="btn btn-small btn-primary" id="layout-done">Done</button>
+      <button type="button" class="btn btn-small layout-fold" id="layout-fold" aria-expanded="true" aria-controls="layout-templates-box layout-tray"
+        title="Fold this bar to one line (it folds by itself while you drag a section, too)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none"
+        stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg><span
+        class="layout-fold-count" hidden></span></button>
     </div>
-    <kbd class="kbd key-hint" aria-hidden="true" title="Shortcut: W">W</kbd>
-    <span class="muted small" id="basis-note"></span>
+    <div class="layout-templates-box" id="layout-templates-box">
+      <div class="layout-templates-row">
+        <span class="filter-label" id="layout-templates-label">Inside this tab</span>
+        <div class="layout-templates" id="layout-templates" role="group" aria-labelledby="layout-templates-label"></div>
+        <button type="button" class="btn btn-small layout-back" id="layout-back" hidden></button>
+      </div>
+      <div class="layout-templates-row">
+        <span class="filter-label" id="layout-out-label">Outside the tabs</span>
+        <div class="layout-templates" id="layout-out-templates" role="group" aria-labelledby="layout-out-label"></div>
+        <button type="button" class="btn btn-small layout-back" id="layout-out-back" hidden></button>
+      </div>
+    </div>
+    <div class="layout-tray" id="layout-tray" aria-label="Not on this tab - drag into place, or click to add"></div>
   </div>
-  <section class="stats" id="stats" aria-label="Portfolio summary"></section>
-  <p class="status-line" id="status-line"></p>
+  <div class="page-grid" id="page-grid">
+  <div class="side-wrap" data-side="left">
+    <div class="side-clip"><aside class="area area-side" id="area-left" data-area="left" aria-label="Down the left, on every tab"
+      data-caption="Outside the tabs, down the left - on every tab"></aside></div>
+    <span class="side-size" data-side-size="left" title="Drag to make the side wider or narrower" aria-hidden="true"></span>
+    <button type="button" class="tuck" data-tuck="left" aria-expanded="true" aria-controls="area-left" aria-label="Hide the left side"
+      title="Hide the left side (click again to bring it back)"><svg class="tuck-arrows" viewBox="0 0 26 18" width="26" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 1.8L2.6 9l8.4 7.2M23.4 1.8L15 9l8.4 7.2"/></svg><kbd class="tuck-key" aria-hidden="true"><span>⇧</span><span>←</span></kbd></button>
+  </div>
+  <div class="page-center">
+  <div class="area-shell" data-shell="top">
+  <div class="area area-top piece-grid" id="area-top" data-area="top" aria-label="Above the tabs, on every tab"
+    data-caption="Outside the tabs, at the top - on every tab">
+    <div class="block-piece" data-block="basis" data-piece="basis" data-block-name="&quot;Values from&quot;">
+    <div class="basis-bar" id="basis-bar">
+      <span class="filter-label" id="basis-label">Values from</span>
+      <div class="segmented" id="basis-switch" role="group" aria-labelledby="basis-label">
+        <button type="button" data-cash="0" aria-keyshortcuts="W"
+          title="Every market counts, Steam included - though Steam pays into your Steam Wallet, which can't be withdrawn (Shortcut: W)">All markets</button>
+        <button type="button" data-cash="1" aria-keyshortcuts="W"
+          title="Only markets you can withdraw money from set prices and values; Steam is still shown, greyed and listed last (Shortcut: W)">Cash-out markets only</button>
+      </div>
+      <kbd class="kbd key-hint" aria-hidden="true" title="Shortcut: W">W</kbd>
+      <span class="muted small" id="basis-note"></span>
+    </div>
+    </div>
+    <div class="block-piece" data-block="tiles" data-piece="tiles" data-block-name="The tiles">
+      <section class="stats" id="stats" aria-label="Portfolio summary"></section>
+    </div>
+    <div class="block-piece" data-block="status" data-piece="status" data-block-name="The status line">
+      <p class="status-line" id="status-line" role="button" tabindex="0" aria-haspopup="dialog" aria-expanded="false"
+         aria-controls="status-card" title="Click for the exact times, each market's prices, and the exchange rates"></p>
+    </div>
+  </div>
+  <button type="button" class="tuck" data-tuck="top" aria-expanded="true" aria-controls="area-top" aria-label="Hide what's at the top"
+      title="Hide what's at the top (click again to bring it back)"><svg class="tuck-arrows" viewBox="0 0 18 26" width="18" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 11L9 2.6l7.2 8.4M1.8 23.4L9 15l7.2 8.4"/></svg><kbd class="tuck-key" aria-hidden="true"><span>⇧</span><span>↑</span></kbd></button>
+  </div>
 
   <nav class="tabs" role="tablist" aria-label="Views">
     <span class="tab-step" data-step="-1" aria-hidden="true" title="Previous tab (Shortcut: [)"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8H3M7 4L3 8l4 4"/></svg><kbd class="kbd">[</kbd></span>
-    <button role="tab" id="tab-public" aria-controls="panel-public" data-tab="public" data-shortcut="1">Public Inventory</button>
-    <button role="tab" id="tab-total" aria-controls="panel-total" data-tab="total" data-shortcut="2">Total Portfolio</button>
-    <button role="tab" id="tab-containers" aria-controls="panel-containers" data-tab="containers" data-shortcut="3">Containers <span class="tab-count" id="tab-containers-count"></span><span class="tab-alert" id="tab-containers-alert" hidden></span></button>
-    <button role="tab" id="tab-markets" aria-controls="panel-markets" data-tab="markets" data-shortcut="4">Market Comparison &amp; Best Deals</button>
-    <button role="tab" id="tab-planner" aria-controls="panel-planner" data-tab="planner" data-shortcut="5">Sell Planner</button>
-    <button role="tab" id="tab-pnl" aria-controls="panel-pnl" data-tab="pnl" data-shortcut="6">Profit &amp; Loss</button>
-    <button role="tab" id="tab-watchlist" aria-controls="panel-watchlist" data-tab="watchlist" data-shortcut="7">Watchlist <span class="tab-count" id="tab-watchlist-count"></span></button>
+    <button role="tab" id="tab-public" aria-controls="panel-public" data-tab="public" data-shortcut="1"><span class="tab-name">Public Inventory</span></button>
+    <button role="tab" id="tab-total" aria-controls="panel-total" data-tab="total" data-shortcut="2"><span class="tab-name">Total Portfolio</span></button>
+    <button role="tab" id="tab-containers" aria-controls="panel-containers" data-tab="containers" data-shortcut="3"><span class="tab-name">Containers</span> <span class="tab-count" id="tab-containers-count"></span><span class="tab-alert" id="tab-containers-alert" hidden></span></button>
+    <button role="tab" id="tab-markets" aria-controls="panel-markets" data-tab="markets" data-shortcut="4"><span class="tab-name">Market Comparison &amp; Best Deals</span></button>
+    <button role="tab" id="tab-planner" aria-controls="panel-planner" data-tab="planner" data-shortcut="5"><span class="tab-name">Sell Planner</span></button>
+    <button role="tab" id="tab-pnl" aria-controls="panel-pnl" data-tab="pnl" data-shortcut="6"><span class="tab-name">Profit &amp; Loss</span></button>
+    <button role="tab" id="tab-watchlist" aria-controls="panel-watchlist" data-tab="watchlist" data-shortcut="7"><span class="tab-name">Watchlist</span> <span class="tab-count" id="tab-watchlist-count"></span></button>
+    <button type="button" class="tab-more" id="tab-more" popovertarget="tab-more-menu" aria-haspopup="menu" aria-expanded="false" hidden
+      title="More tabs: the ones you keep here, and any there isn't room for in the row">More <span aria-hidden="true">▾</span></button>
+    <button type="button" class="tab-add" id="tab-add" popovertarget="tab-new" aria-haspopup="dialog" aria-expanded="false" hidden
+      title="Make a tab of your own - or bring back one of the app's tabs you've removed"><span aria-hidden="true">+</span> New tab</button>
     <span class="tab-step" data-step="1" aria-hidden="true" title="Next tab (Shortcut: ])"><kbd class="kbd">]</kbd><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg></span>
   </nav>
 
-  <section class="tab-panel" id="panel-public" role="tabpanel" aria-labelledby="tab-public" hidden></section>
-  <section class="tab-panel" id="panel-total" role="tabpanel" aria-labelledby="tab-total" hidden></section>
-  <section class="tab-panel" id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" hidden>
+  <div class="tab-more-menu" id="tab-more-menu" popover role="menu" aria-label="More tabs"></div>
+
+  <div class="page-main">
+  <section class="tab-panel piece-grid" id="panel-public" role="tabpanel" aria-labelledby="tab-public" hidden></section>
+  <section class="tab-panel piece-grid" id="panel-total" role="tabpanel" aria-labelledby="tab-total" hidden></section>
+  <section class="tab-panel piece-grid" id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" hidden>
     <div class="section-head">
       <div>
         <h2 class="section-title">Storage &amp; containers</h2>
@@ -85,12 +165,14 @@
       </div>
       <button type="button" class="btn btn-primary btn-lg" id="ct-new" data-shortcut="N">+ New container</button>
     </div>
-    <div id="ct-changes"></div>
-    <div class="stats" id="ct-stats"></div>
-    <div class="sort-bar" id="ct-sort" role="group" aria-label="Sort containers"></div>
-    <div class="container-grid" id="ct-grid"></div>
+    <div id="ct-changes" data-section="changes" data-section-name="Changes from Steam to confirm"></div>
+    <div class="stats" id="ct-stats" data-section="summary" data-section-name="Summary tiles"></div>
+    <div class="section-stack" data-section="containers" data-section-name="Your containers">
+      <div class="sort-bar" id="ct-sort" role="group" aria-label="Sort containers"></div>
+      <div class="container-grid" id="ct-grid"></div>
+    </div>
   </section>
-  <section class="tab-panel" id="panel-pnl" role="tabpanel" aria-labelledby="tab-pnl" hidden>
+  <section class="tab-panel piece-grid" id="panel-pnl" role="tabpanel" aria-labelledby="tab-pnl" hidden>
     <div class="section-head">
       <div>
         <h2 class="section-title">Profit &amp; loss</h2>
@@ -100,17 +182,19 @@
           record here.</p>
       </div>
       <div class="btn-row">
+        <button type="button" class="btn" id="report-open" title="A month on one page: your value, what you bought and sold, what moved most">Monthly report</button>
         <button type="button" class="btn" id="pnl-add-in">+ Record a purchase</button>
         <button type="button" class="btn btn-primary" id="pnl-add-out">+ Record a sale</button>
       </div>
     </div>
-    <div class="card pnl-hero">
+    <div class="card pnl-hero" data-section="chart" data-section-name="Running total">
       <div class="card-head">
+        <div class="titled">
         <div class="segmented" id="pnl-mode" role="group" aria-label="What to show">
           <button type="button" data-mode="profit" title="Items sold where you gave both what you paid and what you got">Actual profit</button>
           <button type="button" data-mode="gained" title="Everything you've sold for (items sold with a price), whatever you paid">Money gained</button>
           <button type="button" data-mode="spent" title="Every item bought with a price">Money spent</button>
-        </div>
+        </div><button type="button" class="info-btn" data-for="section" aria-label="About the running total"></button></div>
       </div>
       <div class="pnl-figure" id="pnl-figure"></div>
       <p class="muted pnl-explain" id="pnl-explain"></p>
@@ -123,15 +207,13 @@
         <div class="data-table-wrap" id="pnl-chart-table"></div>
       </details>
     </div>
-    <div class="stats" id="pnl-stats"></div>
-    <div class="insight-grid pnl-grid">
-      <div class="card"><div class="card-head"><h2 class="card-title">By kind of item</h2></div><div id="pnl-groups"></div></div>
-      <div class="card"><div class="card-head"><h2 class="card-title">Best and worst sales <span class="muted small">actual profit</span></h2></div>
-        <div class="movers" id="pnl-best"></div></div>
-    </div>
-    <div class="card">
+    <div class="stats" id="pnl-stats" data-section="summary" data-section-name="Summary tiles"></div>
+    <div class="card" data-section="groups" data-section-name="By kind of item" data-width="half"><div class="card-head"><div class="titled"><h2 class="card-title">By kind of item</h2><button type="button" class="info-btn" data-for="section" aria-label="About By kind of item"></button></div></div><div id="pnl-groups"></div></div>
+    <div class="card" data-section="best" data-section-name="Best and worst sales" data-width="half"><div class="card-head"><div class="titled"><h2 class="card-title">Best and worst sales <span class="muted small">actual profit</span></h2><button type="button" class="info-btn" data-for="section" aria-label="About Best and worst sales"></button></div></div>
+      <div class="movers" id="pnl-best"></div></div>
+    <div class="card" data-section="entries" data-section-name="Everything bought and sold">
       <div class="card-head">
-        <h2 class="card-title">Everything bought and sold</h2>
+        <div class="titled"><h2 class="card-title">Everything bought and sold</h2><button type="button" class="info-btn" data-for="section" aria-label="About Everything bought and sold"></button></div>
         <div class="pnl-filters">
           <div class="chips" id="pnl-kinds" role="group" aria-label="Show">
             <button type="button" class="chip" data-kind="" aria-pressed="true">All</button>
@@ -146,9 +228,11 @@
     </div>
   </section>
 
-  <section class="tab-panel" id="panel-planner" role="tabpanel" aria-labelledby="tab-planner" hidden>
+  <section class="tab-panel piece-grid" id="panel-planner" role="tabpanel" aria-labelledby="tab-planner" hidden>
+    <div class="card listings-card" id="listings-card" data-section="listings" data-section-name="Listed for sale" hidden></div>
+    <div class="section-stack" data-section="plan" data-section-name="The sell plan">
     <div class="card planner-card">
-      <div class="card-head"><h2 class="card-title">How much do you want to raise?</h2>
+      <div class="card-head"><div class="titled"><h2 class="card-title">How much do you want to raise?</h2><button type="button" class="info-btn" data-for="section" aria-label="About the sell plan"></button></div>
         <span class="muted small">cash in hand, after selling and withdrawal fees</span></div>
       <div class="plan-filters">
         <div class="plan-filter-row" role="group" aria-label="Which items to sell">
@@ -227,10 +311,12 @@
         <tbody></tbody></table></div>
       <div class="empty" id="plan-empty">Move the slider or type an amount to see what to sell.</div>
     </div>
-    <div class="card" id="plan-markets-card" hidden>
-      <div class="card-head"><h2 class="card-title">Listing guide by market</h2></div>
+    </div>
+    <div class="card" id="plan-markets-card" data-section="guide" data-section-name="Listing guide by market" hidden>
+      <div class="card-head"><div class="titled"><h2 class="card-title">Listing guide by market</h2><button type="button" class="info-btn" data-for="section" aria-label="About the listing guide by market"></button></div></div>
       <div id="plan-markets"></div>
     </div>
+    <div data-section="how" data-section-name="How it works">
     <p class="hint">The filters above choose which items and markets the plan may use. The bar always runs to everything
       you could sell on the chosen markets; the part your filters can raise is blue, with a marker where it ends.</p>
     <p class="hint">How it chooses: items whose after-fee price has been falling go first and rising ones are kept;
@@ -241,9 +327,10 @@
       of each item is sold first, spreading the amount over more items, and what's held back only if the amount can't
       be reached otherwise. Cheap copies cover the last few pounds rather than selling something expensive that
       overshoots.</p>
+    </div>
   </section>
 
-  <section class="tab-panel" id="panel-watchlist" role="tabpanel" aria-labelledby="tab-watchlist" hidden>
+  <section class="tab-panel piece-grid" id="panel-watchlist" role="tabpanel" aria-labelledby="tab-watchlist" hidden>
     <div class="section-head">
       <div>
         <h2 class="section-title">Watchlist</h2>
@@ -253,17 +340,20 @@
           price you set.</p>
       </div>
     </div>
+    <div class="section-stack" data-section="add" data-section-name="Add to your watchlist">
     <form class="card wl-add" id="wl-add" autocomplete="off">
       <label class="wl-add-label" for="wl-name">Add an item</label>
       <input class="input" id="wl-name" name="name" list="name-suggestions" maxlength="200" required
         placeholder="Any CS2 item, e.g. AK-47 | Redline (Field-Tested)">
       <button type="submit" class="btn btn-primary">Add to watchlist</button>
       <button type="button" class="btn" id="wl-add-many" title="Paste a list, or import a CSV file">Add several…</button>
+      <button type="button" class="info-btn" data-for="section" aria-label="About adding to your watchlist"></button>
     </form>
     <p class="note wl-share" id="wl-share" hidden></p>
-    <div class="card">
+    </div>
+    <div class="card" data-section="list" data-section-name="Watching">
       <div class="card-head">
-        <h2 class="card-title">Watching <span class="muted small" id="wl-count"></span></h2>
+        <div class="titled"><h2 class="card-title">Watching <span class="muted small" id="wl-count"></span></h2><button type="button" class="info-btn" data-for="section" aria-label="About Watching"></button></div>
         <div class="pnl-filters">
           <input type="search" class="input" id="wl-search" placeholder="Search your watchlist…" aria-label="Search your watchlist" data-shortcut="/">
           <a class="btn btn-small" id="wl-export" download title="Download your watchlist as a spreadsheet (CSV) - Add several reads it back in">Export CSV</a>
@@ -272,23 +362,22 @@
       <div class="chips market-chips" id="wl-markets" role="group" aria-label="Buy on these markets"></div>
       <div id="wl-table"></div>
     </div>
-    <p class="note">"You'd pay" is the cheapest listing on the markets picked above (Steam: what it sold for on average), converted
+    <div data-section="notes" data-section-name="Notes"><p class="note">"You'd pay" is the cheapest listing on the markets picked above (Steam: what it sold for on average), converted
       to your currency. Alerts look at every market you use, and measure a drop or a 30-day low on one market compared with itself,
       so a market dropping out or coming back can't set one off. Click a row for every market's price and the item's price history;
-      click any column heading to sort.</p>
+      click any column heading to sort.</p></div>
   </section>
 
-  <section class="tab-panel" id="panel-markets" role="tabpanel" aria-labelledby="tab-markets" hidden>
-    <div class="markets-top">
-      <div class="card">
-        <div class="card-head"><h2 class="card-title">Best deals summary</h2></div>
-        <div class="deal-stats" id="deal-stats"></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2 class="card-title">Exchange rates</h2><span class="muted small" id="fx-meta"></span></div>
-        <div class="fx-list" id="fx-list"></div>
-      </div>
+  <section class="tab-panel piece-grid" id="panel-markets" role="tabpanel" aria-labelledby="tab-markets" hidden>
+    <div class="card" data-section="deals" data-section-name="Best deals summary" data-width="half">
+      <div class="card-head"><div class="titled"><h2 class="card-title">Best deals summary</h2><button type="button" class="info-btn" data-for="section" aria-label="About the best deals summary"></button></div></div>
+      <div class="deal-stats" id="deal-stats"></div>
     </div>
+    <div class="card" data-section="rates" data-section-name="Exchange rates" data-width="half">
+      <div class="card-head"><div class="titled"><h2 class="card-title">Exchange rates</h2><button type="button" class="info-btn" data-for="section" aria-label="About the exchange rates"></button></div><span class="muted small" id="fx-meta"></span></div>
+      <div class="fx-list" id="fx-list"></div>
+    </div>
+    <div class="section-stack" data-section="table" data-section-name="Price comparison">
     <div class="toolbar">
       <input type="search" id="mk-search" class="input search" placeholder="Search items…" aria-label="Search items" data-shortcut="/">
       <label class="field-inline">Items
@@ -304,6 +393,7 @@
       <label class="check"><input type="checkbox" id="mk-multi"> Only items on 2+ of these markets</label>
       <div class="toolbar-right">
         <button type="button" class="btn btn-primary" id="mk-add-quote">+ Manual quote</button>
+        <button type="button" class="info-btn" data-for="section" aria-label="About the price comparison"></button>
       </div>
     </div>
     <div class="chips market-chips" id="mk-markets" role="group" aria-label="Compare these markets"></div>
@@ -314,11 +404,64 @@
       </div>
       <div class="empty" id="mk-empty" hidden></div>
     </div>
-    <p class="note">Prices are the lowest current listing on each market, converted to your base currency with daily
+    </div>
+    <div data-section="notes" data-section-name="Notes"><p class="note">Prices are the lowest current listing on each market, converted to your base currency with daily
       exchange rates. "Cheapest" is the best place to <em>buy</em> right now among the markets you've selected. Market fees
       and withdrawal limits differ between sites and are not included. Click any column heading to sort; click again to
-      reverse, and a third time to go back to the normal order.</p>
+      reverse, and a third time to go back to the normal order.</p></div>
   </section>
+  </div>
+  <div class="area-shell" data-shell="bottom">
+  <button type="button" class="tuck" data-tuck="bottom" aria-expanded="true" aria-controls="area-bottom" aria-label="Hide what's at the bottom"
+      title="Hide what's at the bottom (click again to bring it back)"><svg class="tuck-arrows" viewBox="0 0 18 26" width="18" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 15L9 23.4l7.2-8.4M1.8 2.6L9 11l7.2-8.4"/></svg><kbd class="tuck-key" aria-hidden="true"><span>⇧</span><span>↓</span></kbd></button>
+  <div class="area area-bottom piece-grid" id="area-bottom" data-area="bottom" aria-label="Below the tabs, on every tab"
+    data-caption="Outside the tabs, at the bottom - on every tab"></div>
+  </div>
+  </div>
+  <div class="side-wrap" data-side="right">
+    <div class="side-clip"><aside class="area area-side" id="area-right" data-area="right" aria-label="Down the right, on every tab"
+      data-caption="Outside the tabs, down the right - on every tab"></aside></div>
+    <span class="side-size" data-side-size="right" title="Drag to make the side wider or narrower" aria-hidden="true"></span>
+    <button type="button" class="tuck" data-tuck="right" aria-expanded="true" aria-controls="area-right" aria-label="Hide the right side"
+      title="Hide the right side (click again to bring it back)"><svg class="tuck-arrows" viewBox="0 0 26 18" width="26" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 1.8L23.4 9 15 16.2M2.6 1.8L11 9l-8.4 7.2"/></svg><kbd class="tuck-key" aria-hidden="true"><span>⇧</span><span>→</span></kbd></button>
+  </div>
+  <div class="side-drop" data-side-drop="left" aria-hidden="true"><span>Down the<br>left, on<br>every tab</span></div>
+  <div class="side-drop" data-side-drop="right" aria-hidden="true"><span>Down the<br>right, on<br>every tab</span></div>
+  </div>
+  <div class="piece-park" id="piece-park" hidden></div>
+  <div class="layouts-menu tab-new" id="tab-new" popover aria-label="New tab">
+    <form class="tab-new-form" id="tab-new-form" autocomplete="off">
+      <div class="layouts-head"><strong>New tab</strong><span class="muted small" id="tab-new-count"></span></div>
+      <label class="tab-new-name"><span class="filter-label">Name</span>
+        <input type="text" class="input" name="name" maxlength="30" required aria-describedby="tab-new-count"></label>
+      <fieldset class="tab-new-starts"><legend class="filter-label">Start with</legend>
+        <label class="tab-start"><input type="radio" name="start" value="empty" checked>
+          <span><strong>Empty</strong><span class="muted small">Drag sections in from the bar above</span></span></label>
+        <label class="tab-start"><input type="radio" name="start" value="copy">
+          <span><strong>A copy of this tab</strong><span class="muted small" id="tab-new-copy">Everything on it, the same sizes</span></span></label>
+        <label class="tab-start"><input type="radio" name="start" value="overview">
+          <span><strong>Overview</strong><span class="muted small">The value chart, Biggest movers, and your watchlist</span></span></label>
+      </fieldset>
+      <button type="submit" class="btn btn-small btn-primary">Make the tab</button>
+    </form>
+    <div class="tab-new-presets">
+      <span class="filter-label">Or add one of the app's tabs, with all its sections</span>
+      <div class="tab-new-list" id="tab-new-presets"></div>
+    </div>
+  </div>
+  <div class="layouts-menu" id="layouts-menu" popover aria-label="Saved layouts">
+    <div class="layouts-head"><strong>Saved layouts</strong><span class="muted small"><kbd class="kbd">Shift</kbd>+<kbd class="kbd">L</kbd> switches to the next</span></div>
+    <ul class="layouts-list" id="layouts-list"></ul>
+    <form class="layouts-save" id="layouts-save" autocomplete="off">
+      <input type="text" class="input" name="name" maxlength="40" placeholder="Name, such as Daily check" aria-label="Name for this layout" required>
+      <button type="submit" class="btn btn-small btn-primary">Save this layout</button>
+    </form>
+    <div class="layouts-code">
+      <button type="button" class="btn btn-small" id="layouts-copy" title="A code for the layout you have now, to keep or share">Copy code</button>
+      <input type="text" class="input" id="layouts-code" placeholder="Paste a layout's code" aria-label="A layout's code" spellcheck="false">
+      <button type="button" class="btn btn-small" id="layouts-use">Use</button>
+    </div>
+  </div>
 </main>
 
 <footer class="footer">
@@ -336,10 +479,10 @@
 
 <!-- ============================ Templates ============================ -->
 <template id="inventory-panel-tpl">
-  <div class="card chart-card" data-ref="chartCard">
+  <div class="card chart-card" data-ref="chartCard" data-section="chart" data-section-name="Value chart">
     <div class="card-head">
       <div>
-        <h2 class="card-title" data-ref="chartTitle"></h2>
+        <div class="titled"><h2 class="card-title" data-ref="chartTitle"></h2><button type="button" class="info-btn" data-for="section" aria-label="About the value chart"></button></div>
         <div class="chart-headline"><span class="chart-value" data-ref="chartValue"></span><span data-ref="chartDelta"></span></div>
       </div>
       <div class="segmented" data-ref="ranges" role="group" aria-label="Chart range">
@@ -360,10 +503,9 @@
     </details>
   </div>
 
-  <div class="insight-grid">
-    <div class="card insight-card movers-card">
+  <div class="card insight-card movers-card" data-section="movers" data-section-name="Biggest movers" data-width="half">
       <div class="card-head">
-        <h2 class="card-title">Biggest movers <span class="muted small">after fees</span></h2>
+        <div class="titled"><h2 class="card-title">Biggest movers <span class="muted small">after fees</span></h2><button type="button" class="info-btn" data-for="section" aria-label="About Biggest movers"></button></div>
         <div class="segmented" data-ref="moverWindow" role="group" aria-label="Movers over">
           <button type="button" data-window="change_24h">24 hours</button>
           <button type="button" data-window="change_7d">7 days</button>
@@ -372,8 +514,8 @@
       </div>
       <div class="movers" data-ref="movers"><p class="muted small">Loading…</p></div>
     </div>
-    <div class="card insight-card">
-      <div class="card-head"><h2 class="card-title">Portfolio mix <span class="muted small">after fees</span></h2></div>
+    <div class="card insight-card" data-section="mix" data-section-name="Portfolio mix" data-width="half">
+      <div class="card-head"><div class="titled"><h2 class="card-title">Portfolio mix <span class="muted small">after fees</span></h2><button type="button" class="info-btn" data-for="section" aria-label="About the portfolio mix"></button></div></div>
       <div data-ref="mixNow"></div>
       <div class="chart-wrap small">
         <canvas data-ref="mixChart" role="img" aria-label="How the portfolio's value splits into groups over time"></canvas>
@@ -385,8 +527,9 @@
         <div class="data-table-wrap" data-ref="mixTable"></div>
       </details>
     </div>
-  </div>
 
+  <div class="section-stack" data-section="items" data-section-name="Item list">
+  <div class="chips account-chips" data-ref="accounts" role="group" aria-label="Which Steam account" hidden></div>
   <div class="toolbar">
     <input type="search" class="input search" data-ref="search" placeholder="Search items, stickers, name tags…" aria-label="Search" data-shortcut="/">
     <div class="chips" data-ref="chips" role="group" aria-label="Filter by category"></div>
@@ -410,6 +553,7 @@
       <a class="btn" data-ref="export" download data-shortcut="E" title="Download this list as a spreadsheet (CSV)">Export CSV</a>
       <button type="button" class="btn" data-ref="addContainer" data-shortcut="N">+ New container</button>
       <button type="button" class="btn btn-primary" data-ref="addItem" data-shortcut="A">+ Add item</button>
+      <button type="button" class="info-btn" data-for="section" aria-label="About the item list"></button>
     </div>
   </div>
   <div class="chips market-chips" data-ref="marketChips" role="group" aria-label="Compare prices on these markets"></div>
@@ -438,6 +582,7 @@
     </div>
     <div class="empty" data-ref="empty" hidden></div>
   </div>
+  </div>
 </template>
 
 <!-- ============================ Dialogs ============================ -->
@@ -457,8 +602,8 @@
   <form id="edit-form" novalidate>
     <div class="dialog-head"><h2 id="edit-title">Add item</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
     <div class="dialog-body">
-      <p class="note" id="edit-steam-note" hidden>This item is synced from Steam, so its name, wear rating and stickers
-        come from Steam. You can still record float, pattern, a custom price, what you paid and notes.</p>
+      <p class="note" id="edit-steam-note" hidden>This item is synced from Steam, so its name, wear rating, and stickers
+        come from Steam. You can still record float, pattern, a custom price, what you paid, and notes.</p>
       <div class="form-grid">
         <label class="span-2 manual-only"><span>Item name <span class="muted">(exact market name)</span></span>
           <input class="input" name="market_hash_name" list="name-suggestions" maxlength="200" required
@@ -532,7 +677,11 @@
 
 <dialog id="settings-dialog" class="dialog" aria-labelledby="settings-title">
   <form id="settings-form" novalidate>
-    <div class="dialog-head"><h2 id="settings-title">Settings</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
+    <div class="dialog-head"><h2 id="settings-title">Settings</h2>
+      <span class="head-tools"><button type="button" class="btn btn-small" id="guide-open" title="A few short steps to set the app up - each can be skipped">Setup guide</button>
+      <button type="button" class="btn btn-small" id="tour-open" title="What each button does, and its key - click each to try it">Take the tour</button>
+      <button type="button" class="btn btn-small" id="whats-new-open" title="What's new in this version">What's new</button>
+      <button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></span></div>
     <div class="dialog-body">
       <div class="form-grid">
         <label>Base currency <select class="input currency-select" name="base_currency"></select></label>
@@ -557,8 +706,224 @@
         <label class="span-2 check check-wrap"><input type="checkbox" name="sticker_evidence">
           <span>Value items whose stickers are worth more than the skin from real CSFloat listings and sales with the
             same stickers <span class="muted">(recommended; needs the CSFloat key, re-checked daily)</span></span></label>
-        <label class="span-2">Default SteamID64 <input class="input" name="steam_id" spellcheck="false" placeholder="7656119…"></label>
       </div>
+      <fieldset class="appearance-field">
+        <legend>Appearance</legend>
+        <div class="pref-list">
+          <label class="pref-row">
+            <span class="pref-text">Theme
+              <span class="pref-sub">how the app looks - Match Windows follows Windows' light or dark mode</span></span>
+            <select class="input pref-control" id="theme-select" data-live>
+              <option value="dark">Dark</option><option value="light">Light</option><option value="system">Match Windows</option>
+              <option value="oled">OLED black</option><option value="dim">Dim slate</option><option value="midnight">Midnight blue</option>
+              <option value="warm">Warm light</option><option value="contrast">High contrast</option>
+            </select></label>
+          <div class="pref-row">
+            <span class="pref-text">Accent colour
+              <span class="pref-sub">buttons, links, and highlights - made readable on every theme</span></span>
+            <span class="pref-control pref-pair look-swatches" id="look-accents" role="group" aria-label="Accent colour">
+              <button type="button" class="look-swatch look-default" data-accent="" title="The theme's own blue" aria-label="The theme's own"></button>
+              <button type="button" class="look-swatch" data-accent="#7c5cff" style="background:#7c5cff" title="Violet" aria-label="Violet"></button>
+              <button type="button" class="look-swatch" data-accent="#e5533d" style="background:#e5533d" title="Red" aria-label="Red"></button>
+              <button type="button" class="look-swatch" data-accent="#e8890c" style="background:#e8890c" title="Orange" aria-label="Orange"></button>
+              <button type="button" class="look-swatch" data-accent="#1fa37a" style="background:#1fa37a" title="Green" aria-label="Green"></button>
+              <button type="button" class="look-swatch" data-accent="#12a4b8" style="background:#12a4b8" title="Teal" aria-label="Teal"></button>
+              <button type="button" class="look-swatch" data-accent="#d4479a" style="background:#d4479a" title="Pink" aria-label="Pink"></button>
+              <input type="color" class="look-wheel" id="look-accent" data-live title="Any colour" aria-label="Any accent colour">
+            </span>
+          </div>
+          <div class="pref-row">
+            <span class="pref-text">Background tint
+              <span class="pref-sub">a colour mixed into the backgrounds and cards</span></span>
+            <span class="pref-control pref-pair">
+              <input type="color" class="look-wheel" id="look-tint" data-live aria-label="Tint colour" title="Tint colour">
+              <label class="look-slider" title="How strongly the colour shows in the backgrounds">
+                <span class="look-slider-label">Strength <output id="look-tint-out">0%</output></span>
+                <input type="range" class="look-range" id="look-tint-pct" min="0" max="30" step="1" data-live aria-label="Tint strength"></label>
+              <button type="button" class="btn btn-small" id="look-tint-off">None</button>
+            </span>
+          </div>
+          <div class="pref-row">
+            <span class="pref-text">Background pattern
+              <span class="pref-sub">behind the cards</span></span>
+            <span class="pref-control pref-pair">
+              <select class="input" id="look-pattern" data-live aria-label="Background pattern">
+                <option value="none">None</option><option value="dots">Dots</option><option value="grid">Grid</option>
+                <option value="lines">Diagonal lines</option><option value="hex">Hexagons</option><option value="carbon">Carbon</option></select>
+              <select class="input select-small" id="look-pattern-strength" data-live aria-label="How strong the pattern is">
+                <option value="1">Subtle</option><option value="2">Medium</option><option value="3">Strong</option></select>
+            </span>
+          </div>
+          <div class="pref-row" id="look-picture-row">
+            <span class="pref-text">Your own background picture
+              <span class="pref-sub" id="look-picture-note">PNG, JPEG, or WebP up to 8 MB - kept on this PC with your data, never sent anywhere</span></span>
+            <span class="pref-control pref-pair">
+              <input type="file" id="look-picture-file" accept="image/png,image/jpeg,image/webp" data-live hidden>
+              <button type="button" class="btn btn-small" id="look-picture-pick">Choose a picture…</button>
+              <button type="button" class="btn btn-small" id="look-picture-remove" hidden>Remove</button>
+              <label class="look-slider" id="look-picture-strength" title="How strongly the picture shows - lower keeps text easy to read" hidden>
+                <span class="look-slider-label">Opacity <output id="look-picture-out">30%</output></span>
+                <input type="range" class="look-range" id="look-picture-opacity" min="5" max="100" step="5" data-live aria-label="Picture opacity"></label>
+            </span>
+          </div>
+          <div class="pref-row" id="look-focus-row" hidden>
+            <span class="pref-text">The part of the picture kept in view
+              <span class="pref-sub">the picture's cut to fill the window (the frame shows the part you see now): click the spot
+                that matters most (a face, say), and however the window's shaped, it stays on screen. Arrow keys move it, too.
+                Zoom in round it to show less of the picture.</span></span>
+            <span class="pref-control look-focus-control">
+              <span class="look-focus" id="look-focus" tabindex="0" role="slider" aria-label="The spot on the picture kept in view"
+                aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><img alt="" draggable="false"><b aria-hidden="true" hidden></b><i aria-hidden="true"></i></span>
+              <span class="look-focus-side">
+                <span class="pref-sub">Kept in view: <output id="look-focus-out">the middle</output></span>
+                <button type="button" class="btn btn-small" id="look-focus-middle">Middle</button>
+                <label class="look-slider" title="Zoom in on the picture, round the spot kept in view">
+                  <span class="look-slider-label">Zoom <output id="look-zoom-out">100%</output></span>
+                  <input type="range" class="look-range" id="look-zoom" min="100" max="300" step="10" data-live aria-label="Picture zoom"></label>
+              </span>
+            </span>
+          </div>
+          <label class="pref-row">
+            <span class="pref-text">Text outline
+              <span class="pref-sub">over a picture or a pattern, a sharp edge round the text keeps it easy to read (finer on
+                small print)</span></span>
+            <select class="input pref-control" id="look-outline" data-live>
+                <option value="soft">Soft</option><option value="medium">Medium</option><option value="strong">Strong</option>
+                <option value="off">Off</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Corners
+              <span class="pref-sub">how round the cards, buttons, and boxes are</span></span>
+            <select class="input pref-control" id="look-corners" data-live>
+                <option value="rounded">Rounded</option><option value="square">Square</option><option value="round">Extra round</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Cards
+              <span class="pref-sub">edged with a thin border, or lifted off the page with a shadow</span></span>
+            <select class="input pref-control" id="look-cards" data-live>
+                <option value="borders">Borders</option><option value="shadows">Shadows</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Spacing
+              <span class="pref-sub">compact fits more on the screen at once</span></span>
+            <select class="input pref-control" id="look-density" data-live>
+                <option value="comfortable">Comfortable</option><option value="compact">Compact</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Animations
+              <span class="pref-sub">Reduced: nothing slides, glides, or spins, but colours and fades still change smoothly.
+                Off: nothing moves at all. Starts as Windows' own "animation effects" setting.</span></span>
+            <select class="input pref-control" id="look-motion" data-live>
+                <option value="full">Full</option><option value="reduced">Reduced</option><option value="off">Off</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Hide the sides by themselves
+              <span class="pref-sub">in a window narrower than this, what's down the sides (outside the tabs) folds away, to
+                give the tabs the room - point at a side's bar to see it, or click the bar to bring it back</span></span>
+            <select class="input pref-control" id="look-hide-sides" data-live>
+                <option value="never">Never</option><option value="1280">Narrower than 1280 px</option>
+                <option value="1440">Narrower than 1440 px</option><option value="1600">Narrower than 1600 px</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Hide the top and bottom by themselves
+              <span class="pref-sub">in a window shorter than this, what's above and below the tabs (outside them) folds away,
+                to give the tabs the room - point at its bar to see it, or click the bar to bring it back</span></span>
+            <select class="input pref-control" id="look-hide-ends" data-live>
+                <option value="never">Never</option><option value="700">Shorter than 700 px</option>
+                <option value="800">Shorter than 800 px</option><option value="900">Shorter than 900 px</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Show what's hidden when pointed at
+              <span class="pref-sub">a hidden side, top, or bottom comes out while the pointer rests on its bar: Quick waits
+                half as long, Off waits for a click</span></span>
+            <select class="input pref-control" id="look-peek" data-live>
+                <option value="quick">Quick</option><option value="normal">Normal</option><option value="off">Off</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Messages that pop up
+              <span class="pref-sub">the rest just add to the number on the recent messages button (every message is still
+                kept in its list): Important is warnings, errors, and ones with a button, such as Undo</span></span>
+            <select class="input pref-control" id="look-popups" data-live>
+                <option value="all">All</option><option value="important">Important only</option>
+                <option value="count">None, just a count</option></select>
+          </label>
+          <div class="pref-row">
+            <span class="pref-text">Info buttons
+              <span class="pref-sub">an "i" beside each section's and tile's name: point at it, or click it, for what it is and
+                what's in it (a tile's name still tells you when they're off)</span></span>
+            <span class="pref-control pref-pair">
+              <label class="switch" title="Info buttons"><input type="checkbox" id="look-info" data-live>
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Info buttons</span></label>
+            </span>
+          </div>
+          <div class="pref-row">
+            <span class="pref-text">Colour-blind friendly rises and falls
+              <span class="pref-sub">blue for up and orange for down, instead of green and red (the ▲ ▼ stay)</span></span>
+            <span class="pref-control pref-pair">
+              <label class="switch" title="Colour-blind friendly rises and falls"><input type="checkbox" id="look-cb" data-live>
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Colour-blind friendly rises and falls</span></label>
+            </span>
+          </div>
+          <div class="pref-row">
+            <span class="pref-text">Amounts
+              <span class="pref-sub">pennies on cheap items, and big amounts written short ($12.3K)</span></span>
+            <span class="pref-control pref-pair">
+              <select class="input" id="look-decimals" data-live aria-label="Decimals">
+                <option value="auto">More decimals under 1</option><option value="2">Always 2 decimals</option></select>
+              <label class="check"><input type="checkbox" id="look-short" data-live> Short big amounts</label>
+            </span>
+          </div>
+          <div class="pref-row">
+            <span class="pref-text">Short wear names
+              <span class="pref-sub">AK-47 | Redline (FT) instead of (Field-Tested), in the lists</span></span>
+            <span class="pref-control pref-pair">
+              <label class="switch" title="Short wear names"><input type="checkbox" id="look-names" data-live>
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Short wear names</span></label>
+            </span>
+          </div>
+          <label class="pref-row">
+            <span class="pref-text">Dates
+              <span class="pref-sub">how dates are written - in charts, lists, and pop-ups</span></span>
+            <select class="input pref-control" id="look-date" data-live>
+              <option value="auto">As your browser writes them</option><option value="dmy_text">7 Dec 2026</option>
+              <option value="mdy_text">Dec 7, 2026</option><option value="dmy">07/12/2026 (day first)</option>
+              <option value="mdy">12/07/2026 (month first)</option><option value="ymd">2026-12-07</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Clock
+              <span class="pref-sub">12-hour (2:30 pm) or 24-hour (14:30)</span></span>
+            <select class="input pref-control" id="look-clock" data-live>
+              <option value="auto">As your browser does</option><option value="12">12-hour</option><option value="24">24-hour</option></select>
+          </label>
+          <label class="pref-row">
+            <span class="pref-text">Time zone
+              <span class="pref-sub">for the times shown - the daily update still runs by your PC's clock</span></span>
+            <select class="input pref-control" id="look-timezone" data-live>
+              <option value="">Your PC's</option></select>
+          </label>
+          <div class="pref-row look-share-row">
+            <span class="pref-text">Share your look
+              <span class="pref-sub">copy it as a code to send someone, or paste theirs (your own picture isn't included)</span></span>
+            <span class="pref-control pref-pair look-share">
+              <button type="button" class="btn btn-small" id="look-copy">Copy code</button>
+              <input class="input" id="look-code" data-live placeholder="Paste a code" aria-label="A look's code" spellcheck="false">
+              <button type="button" class="btn btn-small" id="look-apply">Use it</button>
+              <button type="button" class="btn btn-small" id="look-reset" title="Back to how the app came (the theme stays)">Reset</button>
+            </span>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset class="accounts-field">
+        <legend>Steam accounts</legend>
+        <p class="hint accounts-intro">Each account's public inventory is read at every sync and daily update - no login, ever.
+          An item you move from one of your accounts to another isn't counted as sold or bought.</p>
+        <ul class="account-list" id="account-list"></ul>
+        <div class="account-add">
+          <input class="input" id="account-new" spellcheck="false" placeholder="SteamID64 or profile URL" data-live aria-label="Another account's SteamID64 or profile URL">
+          <input class="input" id="account-new-name" maxlength="40" placeholder="Name (optional)" data-live aria-label="What you call it">
+          <button type="button" class="btn btn-small" id="account-add">Add account</button>
+        </div>
+      </fieldset>
       <fieldset class="markets-field">
         <legend>Price sources</legend>
         <div id="settings-markets"></div>
@@ -600,6 +965,25 @@
             </span>
           </div>
           <div class="pref-row">
+            <span class="pref-text">Listed for sale
+              <span class="pref-sub">note what you've listed and where, from an item's details; told when someone lists
+                cheaper, or it's been up a week (the Sell Planner lists them)</span></span>
+            <span class="pref-control pref-pair">
+              <label class="switch" title="Listed for sale"><input type="checkbox" name="listings_on">
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Listed for sale</span></label>
+            </span>
+          </div>
+          <div class="pref-row" id="update-check-row">
+            <span class="pref-text">Check for new versions
+              <span class="pref-sub" id="update-state">once a day, asks GitHub whether a newer version is out (nothing about
+                you is sent)</span></span>
+            <span class="pref-control pref-pair">
+              <button type="button" class="btn btn-small" id="update-check-now" title="Ask GitHub now">Check now</button>
+              <label class="switch" title="Check for new versions"><input type="checkbox" name="check_updates">
+                <span class="switch-track" aria-hidden="true"></span><span class="sr-only">Check for new versions</span></label>
+            </span>
+          </div>
+          <div class="pref-row">
             <span class="pref-text">Watch everything you own for a fall
               <span class="pref-sub">told when one brings in the chosen % less than the best it reaches - as for a single item,
                 from its details</span></span>
@@ -628,13 +1012,18 @@
           <p class="hint notify-intro">Updates the app starts by itself say when they start and what they found - including
             the daily update while the app is closed, if that's on (above). Price alerts pop up after any price refresh.</p>
           <div class="check-row"><label class="check"><input type="checkbox" name="notify_started"> When an automatic update starts</label></div>
-          <div class="check-row"><label class="check"><input type="checkbox" name="notify_done"> When it's done: today's change and the biggest movers</label></div>
-          <div class="check-row"><label class="check"><input type="checkbox" name="notify_weekly"> A weekly summary, on</label>
-            <select class="input select-small" name="weekly_day" aria-label="Weekly summary day">
+          <div class="check-row"><label class="check"><input type="checkbox" name="notify_done"> When it's done: today's change and the biggest movers</label>
+            <select class="input select-small" name="done_min_pct" aria-label="Only when your total moved at least">
+              <option value="0">every time</option><option value="1">only if it moved 1% or more</option>
+              <option value="2">only if it moved 2% or more</option><option value="5">only if it moved 5% or more</option>
+              <option value="10">only if it moved 10% or more</option></select></div>
+          <div class="check-row" title="It comes with the first update that day, and covers the 7 days before it"><label class="check"><input type="checkbox" name="notify_weekly"> A weekly summary of the week before, each</label>
+            <select class="input select-small" name="weekly_day" aria-label="The day the weekly summary comes (its week starts that day)">
               <option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option>
               <option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option>
               <option value="6">Sunday</option></select></div>
           <div class="check-row"><label class="check"><input type="checkbox" name="notify_alerts"> Price alerts: your price targets, watching to sell or for a fall, and the Watchlist</label></div>
+          <div class="check-row"><label class="check"><input type="checkbox" name="notify_listings"> Listed for sale: someone lists cheaper, or it's been up a week</label></div>
           <div class="check-row"><label class="check"><input type="checkbox" name="quiet"> Quiet hours, from</label>
             <input class="input select-small" type="time" name="quiet_from" aria-label="Quiet from"> <span>to</span>
             <input class="input select-small" type="time" name="quiet_to" aria-label="Quiet until"></div>
@@ -735,7 +1124,7 @@
         <label>Quantity <input class="input" name="quantity" type="number" min="1" step="1" value="1"></label>
         <label><span id="pnl-price-label">Sold for (each)</span> <span class="muted">(optional)</span>
           <input class="input" name="price" type="number" min="0" step="any"></label>
-        <label id="pnl-cost-field">What you paid (each) <span class="muted">(optional - leave empty if you don't know)</span>
+        <label id="pnl-cost-field"><span id="pnl-cost-label">What you paid (each)</span> <span class="muted">(optional - leave empty if you don't know)</span>
           <input class="input" name="cost" type="number" min="0" step="any"></label>
         <label>Date <input class="input" name="date" type="date"></label>
       </div>
@@ -785,17 +1174,77 @@
   </div>
 </dialog>
 
+<dialog id="update-dialog" class="dialog" aria-labelledby="update-title">
+  <div class="dialog-head"><h2 id="update-title">A new version is out</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
+  <div class="dialog-body" id="update-body"></div>
+  <div class="dialog-actions" id="update-actions"></div>
+</dialog>
+
+<dialog id="guide-dialog" class="dialog guide-dialog" aria-labelledby="guide-title">
+  <div class="dialog-head"><h2 id="guide-title">Setup guide</h2>
+    <span class="guide-step-count muted small" id="guide-count"></span></div>
+  <div class="guide-progress" id="guide-progress" aria-hidden="true"></div>
+  <div class="dialog-body" id="guide-body"></div>
+  <div class="dialog-actions">
+    <button type="button" class="btn" id="guide-back">Back</button>
+    <button type="button" class="link-btn small guide-skip-all" id="guide-skip-all">Skip the guide</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="guide-skip">Skip this step</button>
+    <button type="button" class="btn btn-primary" id="guide-next">Next</button>
+  </div>
+</dialog>
+
+<dialog id="missing-dialog" class="dialog missing-dialog" aria-labelledby="missing-title">
+  <div class="dialog-head"><h2 id="missing-title">Missing prices</h2>
+    <button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
+  <div class="dialog-body" id="missing-body"></div>
+  <div class="dialog-actions"><button type="button" class="btn btn-primary" data-close>Done</button></div>
+</dialog>
+
+<dialog id="whats-new-dialog" class="dialog whats-new-dialog" aria-labelledby="whats-new-title">
+  <div class="dialog-head"><h2 id="whats-new-title">What's new</h2>
+    <button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
+  <div class="dialog-body" id="whats-new-body"></div>
+  <div class="dialog-actions">
+    <a class="link-btn small whats-new-all" id="whats-new-all" target="_blank" rel="noopener noreferrer">All the changes ↗</a>
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="whats-new-close">Close</button>
+    <button type="button" class="btn btn-primary" id="whats-new-tour">Show me what's new</button>
+  </div>
+</dialog>
+
+<dialog id="report-dialog" class="dialog dialog-wide report-dialog" aria-labelledby="report-title">
+  <div class="dialog-head"><h2 id="report-title">Monthly report</h2>
+    <span class="head-tools"><select class="input select-small" id="report-month" aria-label="Which month"></select>
+      <button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></span></div>
+  <div class="dialog-body" id="report-body"></div>
+  <div class="dialog-actions">
+    <a class="btn" id="report-csv" download>Download CSV</a>
+    <button type="button" class="btn" id="report-print" title="Print it, or choose Save as PDF">Print / save as PDF</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn" data-close>Close</button>
+  </div>
+</dialog>
+
+<div class="restart-overlay" id="restart-overlay" hidden>
+  <div class="restart-box" role="status" aria-live="polite"><div class="spinner" aria-hidden="true"></div>
+    <strong id="restart-title">Restarting…</strong><p class="muted" id="restart-text">This page reconnects by itself.</p></div>
+</div>
+
 <dialog id="keys-dialog" class="dialog" aria-labelledby="keys-title">
-  <div class="dialog-head"><h2 id="keys-title">Keyboard shortcuts</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
+  <div class="dialog-head"><h2 id="keys-title">Keyboard shortcuts and the mouse</h2><button type="button" class="btn-close" data-close aria-label="Close" title="Close">×</button></div>
   <div class="dialog-body" id="keys-body"></div>
 </dialog>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <button type="button" class="btn btn-icon messages-btn" id="messages-btn" data-shortcut="H" aria-expanded="false"
-        aria-controls="messages-panel" aria-label="Recent messages" title="Recent messages">
+        aria-controls="messages-panel" aria-label="Recent messages"
+        title="Recent messages - hold for a quick look, right-click to choose which ones pop up">
   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.8-6.5L3 8"/><path d="M3 3v5h5"/><path d="M12 7.5V12l3 2"/></svg>
   <span class="icon-count" id="messages-count" hidden></span>
 </button>
+<div class="pop-menu" id="messages-menu" popover role="menu" aria-label="Messages that pop up"></div>
+<div class="status-card" id="status-card" popover="manual" role="dialog" aria-labelledby="status-card-title"></div>
 <section class="messages-panel" id="messages-panel" role="dialog" aria-labelledby="messages-title" hidden>
   <div class="messages-head">
     <h2 id="messages-title" tabindex="-1">Recent messages</h2>

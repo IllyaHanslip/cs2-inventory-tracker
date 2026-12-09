@@ -7,8 +7,9 @@
 // price refresh.
 
 import { api } from './api.js';
+import { listingReason } from './listings.js';
 import { collapseOut, enterIn, setBadge } from './motion.js';
-import { esc, money, number, relTime, state, thumbHtml, toast } from './util.js';
+import { esc, money, number, relTime, state, thumbHtml, timeText, toast } from './util.js';
 
 const $ = (selector) => document.querySelector(selector);
 let openItemByName = () => {};
@@ -17,7 +18,8 @@ let view = 'alerts';             // the bell's window: 'alerts', or 'history'
 let historyData = null;
 let historyKind = '';
 let historySearch = '';
-const HISTORY_KINDS = [['', 'All'], ['price', 'Your prices'], ['sell', 'To sell'], ['fall', 'Falls'], ['buy', 'Watchlist']];
+const HISTORY_KINDS = [['', 'All'], ['price', 'Your prices'], ['sell', 'To sell'], ['fall', 'Falls'], ['buy', 'Watchlist'],
+  ['listing', 'Listings']];
 
 export function initAlerts({ openItem, openWatched: showWatched = () => {} }) {
   openItemByName = openItem;
@@ -53,6 +55,9 @@ export function initAlerts({ openItem, openWatched: showWatched = () => {} }) {
       } else if (button.dataset.act === 'watched-open') {
         $('#alerts-dialog').close();
         openWatched(button.dataset.name);
+      } else if (button.dataset.act === 'listings-open') {
+        $('#alerts-dialog').close();
+        window.cs2App?.activateTab('planner');
       } else if (button.dataset.act === 'alert-delete') {
         await api(`/alerts/${id}`, { method: 'DELETE' });
         await collapseOut(button.closest('tr'));        // the deleted alert slides away first
@@ -127,13 +132,23 @@ function fallTarget(w, currency) {
   return `down ${w.fall_pct}% from its best${w.trigger ? `: ${money(w.trigger, currency)} or less` : ''}`;
 }
 
-function watchStatusHtml(w, currency) {
+/** A quiet tag when one would bring in at or over its 30-day high, even by a cent - its alert
+ *  waits until it's clearly higher, so a small wobble doesn't set it off. */
+function highTagHtml(w, days, margin) {
+  if (!w.high_now) return '';
+  const title = `What one brings in now (after fees) is ${w.high_now === 'over' ? 'over' : 'level with'} the most it did on any of the last ${
+    days} days, on that market compared with itself. ${w.use_high ? `Its alert waits until it's clearly higher - ${margin}% over - so a small wobble doesn't set it off.`
+    : `Its "highest for ${days} days" alert is off.`}`;
+  return ` <span class="badge badge-high badge-tag" title="${esc(title)}">${w.high_now === 'over' ? 'over' : 'at'} its ${days}-day high</span>`;
+}
+
+function watchStatusHtml(w, currency, days = 30, margin = 2) {
   if (w.fired_at) {
     const reasons = (w.fired_reason || '').split(',');
     return `<span class="badge badge-warn">Went off</span> <span class="muted small">${esc(relTime(w.fired_at))}, at ${money(w.fired_value, currency)}${
       w.fired_market ? ` on ${esc(w.fired_market)}` : ''}: ${esc(sellReason(reasons, w.fired_pct))}</span>`;
   }
-  return '<span class="muted small">Waiting</span>';
+  return `<span class="muted small">Waiting</span>${highTagHtml(w, days, margin)}`;
 }
 
 /** "down 12% since you added it and its lowest for 30 days" */
@@ -167,13 +182,11 @@ function historyText(e) {
   if (e.kind === 'sell') return `A good time to sell: ${sellReason(e.reasons || [], e.pct, e.days)}`;
   if (e.kind === 'fall') return `Falling: ${fallReason(e.pct, e.peak, null, cur)}`;
   if (e.kind === 'buy') return `A good time to buy: ${buyReason(e.reasons || [], e.pct, e.days, e.target, cur)}`;
+  if (e.kind === 'listing') return `Your listing: ${listingReason(e, cur)}`;
   return `Sold for ${e.direction} ${money(e.price, cur)} - your price alert`;
 }
 
-const whenTitle = (iso) => {
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? '' : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-};
+const whenTitle = (iso) => timeText(iso);
 
 function historyRowsHtml(entries) {
   if (!entries.length) {
@@ -186,7 +199,7 @@ function historyRowsHtml(entries) {
     <tbody>${entries.map((e) => `<tr>
       <td>${thumbHtml({ icon: e.icon, category: 'other' })}</td>
       <td class="nowrap" title="${esc(whenTitle(e.fired_at))}">${esc(relTime(e.fired_at))}</td>
-      <td><button type="button" class="link-btn" data-act="${e.kind === 'buy' ? 'watched-open' : 'alert-open'}" data-name="${esc(e.name)}"
+      <td><button type="button" class="link-btn" data-act="${e.kind === 'buy' ? 'watched-open' : e.kind === 'listing' ? 'listings-open' : 'alert-open'}" data-name="${esc(e.name)}"
         title="${e.kind === 'buy' ? 'Show it on the Watchlist' : 'Show details'}">${esc(e.name)}</button></td>
       <td>${esc(historyText(e))}</td>
       <td class="num">${money(e.value, e.currency)}<div class="sub">${e.kind === 'buy' ? 'to pay' : 'after fees'}${
@@ -279,7 +292,7 @@ export async function openAlerts({ refreshOnly = false, show = null, search = ''
         <td>${w.base ? `${money(w.base, cur)} <span class="muted small">${esc(relTime(w.base_at))}</span>` : '<span class="muted small">no price yet</span>'}</td>
         <td class="num">${money(w.now, cur)}${w.change_pct !== null ? `<div class="sub" title="On ${esc(w.change_market || '')}, compared with itself">${esc(pctText(w.change_pct))}</div>` : ''}</td>
         <td>${esc(watchTarget(w, cur))}</td>
-        <td>${watchStatusHtml(w, cur)}</td>
+        <td>${watchStatusHtml(w, cur, data.high_days || 30, data.margin_pct ?? 2)}</td>
         <td><div class="row-actions-cell"><button type="button" class="icon-btn danger" data-act="watch-delete" data-id="${w.id}"
           aria-label="Stop watching ${esc(w.name)}" title="Stop watching">×</button></div></td></tr>`).join('')}</tbody></table></div>`
     : '<p class="muted small">Nothing yet. Open an item you\'d like to sell at a better price and use <em>Watch to sell</em>.</p>'}
@@ -301,6 +314,15 @@ export async function openAlerts({ refreshOnly = false, show = null, search = ''
           aria-label="Stop watching ${esc(w.name)} for a fall" title="Stop watching">×</button></div></td></tr>`).join('')}</tbody></table></div>`
     : everything ? '' : '<p class="muted small">Nothing yet. Open an item you own and use <em>Watch for a fall</em> to hear if its price slips - or watch everything you own, in Settings.</p>'}
     ${everything}
+    ${data.listings?.length ? `<h4 class="watch-head">Your listings</h4>
+      <div class="table-scroll"><table class="data alerts-table"><thead><tr>
+        <th class="col-icon"><span class="sr-only">Image</span></th><th>Item</th><th class="num">Your price</th><th>What's up</th></tr></thead>
+      <tbody>${data.listings.map((l) => `<tr class="${l.seen ? '' : 'fresh'}">
+        <td>${thumbHtml({ icon: l.icon, category: 'other' })}</td>
+        <td><button type="button" class="link-btn" data-act="listings-open" data-name="${esc(l.name)}" title="Show it in the Sell Planner">${esc(l.name)}</button></td>
+        <td class="num">${money(l.price, cur)}<div class="sub">on ${esc(l.label)}</div></td>
+        <td><span class="muted small">${l.state === 'undercut' ? `Undercut: the cheapest on ${esc(l.label)} is ${money(l.cheapest, cur)}` : ''}${
+          l.state === 'undercut' && l.days >= 7 ? ' · ' : ''}${l.days >= 7 ? `listed ${l.days} days` : ''}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
     ${data.watchlist?.length ? `<h4 class="watch-head">From your Watchlist</h4>
       <div class="table-scroll"><table class="data alerts-table"><thead><tr>
         <th class="col-icon"><span class="sr-only">Image</span></th><th>Item</th><th class="num">You'd pay now</th><th>Went off</th></tr></thead>
@@ -393,7 +415,7 @@ function renderWatch(box, item, data) {
   const wrap = document.createElement('div');
   wrap.className = 'watch-block';
   wrap.innerHTML = `${mine ? `<p class="watch-state">Watching to sell since ${esc(relTime(mine.base_at))}, when one brought in ${money(mine.base, cur)};
-      now ${money(mine.now, cur)}${mine.change_pct !== null ? ` (${esc(pctText(mine.change_pct))})` : ''}. ${watchStatusHtml(mine, cur)}</p>` : ''}
+      now ${money(mine.now, cur)}${mine.change_pct !== null ? ` (${esc(pctText(mine.change_pct))})` : ''}. ${watchStatusHtml(mine, cur, data.high_days || 30, data.margin_pct ?? 2)}</p>` : ''}
     <form class="watch-form" autocomplete="off">
       <span>${mine ? 'Tell me when it\'s' : 'Watch to sell: tell me when one brings in'}</span>
       <select class="input select-small" name="rise" aria-label="How much more">
@@ -498,6 +520,8 @@ export function announceFired(fired) {
         ? `A good time to buy? ${a.name} costs ${money(a.value, a.currency)}${a.market ? ` on ${a.market}` : ''}: ${buyReason(a.reasons, a.pct, a.days, a.target, a.currency)}.`
         : a.kind === 'fall'
           ? `Falling: ${a.name} would bring in ${money(a.value, a.currency)}${a.market ? ` on ${a.market}` : ''}, ${fallReason(a.pct, a.peak, null, a.currency)}.`
+          : a.kind === 'listing'
+            ? `Your listing of ${a.name}: ${listingReason(a, a.currency)}.`
           : `Price alert: ${a.name} now sells for ${money(a.value, a.currency)} (${a.direction} ${money(a.price, a.currency)}).`;
     toast(text, 'warn', 15000, { action: { label: 'Show alerts', key: 'B', run: () => openAlerts() } });
   }

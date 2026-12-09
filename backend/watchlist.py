@@ -130,7 +130,16 @@ def update(item_id: int, drop_pct: int | None, use_low: bool, target: float | No
         raise ValueError(f"Choose a drop of {', '.join(f'{d} %' for d in DROPS)}.")
     if target is not None and not (target > 0 and math.isfinite(target)):
         raise ValueError("Enter a price above zero, or leave it empty.")
-    changed = target != row["target"] or (currency and currency != row["currency"] and target is not None)
+    # The form sends the price back as it showed it (rounded, and in your currency now): only a real
+    # change is a new price - one that turns its alert on again. Otherwise the saved price stays as it was.
+    old = row["target"]
+    if old is not None and target is not None and currency and row["currency"] and currency != row["currency"]:
+        from .currency import FxConverter
+
+        old = FxConverter.load().convert(old, row["currency"], currency)
+    changed = (target is None) != (old is None) or (target is not None and old is not None and abs(target - old) > 1e-4)
+    if not changed:
+        target, currency = row["target"], row["currency"]
     db.execute("UPDATE watchlist SET drop_pct = ?, use_low = ?, target = ?, currency = COALESCE(?, currency), "
                "target_fired_at = ? WHERE id = ?",
                (drop_pct, int(bool(use_low)), target, currency if target is not None else None,
@@ -153,16 +162,18 @@ def remove(item_id: int) -> str:
     return row["market_hash_name"]
 
 
-def rows(valuator) -> list[dict[str, Any]]:
+def rows(valuator, month: bool = True) -> list[dict[str, Any]]:
     """Every watched item: what you'd pay on each market and the cheapest, how that moved since it
-    was added (one market compared with itself), its 30-day low and high, and its alerts."""
-    from . import images
+    was added and over 30 days (one market compared with itself), its 30-day low and high - and how
+    far above that low it is - and its alerts. (``month``: the 30-day change too - not needed for the bell.)"""
+    from . import history, images
 
     found = db.query("SELECT * FROM watchlist ORDER BY added_at DESC, id DESC")
     if not found:
         return []
     watched = [r["market_hash_name"] for r in found]
     lows = alerts.extremes(watched, valuator)
+    then = history.market_values_ago(watched, valuator, days=30, slack=7, column="gross") if month else {}
     icons = images.lookup(set(watched))
     owned = {r["market_hash_name"]: r["n"] for r in db.query(
         "SELECT market_hash_name, SUM(quantity) AS n FROM items GROUP BY market_hash_name")}
@@ -175,6 +186,9 @@ def rows(valuator) -> list[dict[str, Any]]:
         market, ratio = alerts.measured_move(prices, json.loads(row["bases"] or "{}"), "buy")
         span = (lows.get(name) or {}).get(best) if best else None
         enough = bool(span and span["days"] >= alerts.HIGH_MIN_HISTORY)
+        now = prices[best]["value"] if best else None
+        level = alerts.against(now, span["low_listed"]) if enough else None
+        before = (then.get(name) or {}).get(best) if best else None
         convert = lambda v: fx.convert(v, row["currency"], valuator.base) if v is not None else None   # noqa: E731
         out.append({
             "id": row["id"], "name": name, "icon": images.icon_src(icons.get(name)), "added_at": row["added_at"],
@@ -184,12 +198,16 @@ def rows(valuator) -> list[dict[str, Any]]:
                            "currency": p["currency"], "url": p["url"], "fetched_at": p.get("fetched_at")}
                        for m, p in prices.items()},
             "best": best, "best_label": market_label(best) if best else None,
-            "now": prices[best]["value"] if best else None, "url": prices[best]["url"] if best else None,
+            "now": now, "url": prices[best]["url"] if best else None,
             "change_pct": (ratio - 1) * 100 if ratio else None,
+            "change_30d": (now / before - 1) * 100 if now and before else None,     # (the cheapest market, with itself)
             "change_market": market_label(market) if market else None,
             "base_value": convert(row["base_value"]), "base_at": row["base_at"],
             "low30": span["low_listed"] if enough else None, "high30": span["high_listed"] if enough else None,
             "history_days": span["days"] if span else 0,
+            # at or under the 30-day low, even by a cent (its alert waits until it's clearly lower)
+            "low_now": {"under": "under", "level": "at"}.get(level),
+            "above_low_pct": (now / span["low_listed"] - 1) * 100 if enough and now and span["low_listed"] > 0 else None,
             "drop_pct": row["drop_pct"], "use_low": bool(row["use_low"]), "target": convert(row["target"]),
             "target_fired_at": row["target_fired_at"],
             "fired_at": row["fired_at"], "fired_reason": row["fired_reason"], "fired_value": convert(row["fired_value"]),
@@ -274,5 +292,6 @@ def tab(valuator) -> dict[str, Any]:
     """Everything the Watchlist tab shows."""
     return {"currency": valuator.base, "items": rows(valuator), "drops": list(DROPS), "default_drop": DEFAULT_DROP,
             "note_length": NOTE_LENGTH,
-            "low_days": alerts.HIGH_DAYS, "min_history": alerts.HIGH_MIN_HISTORY, "csfloat": csfloat_share(),
+            "low_days": alerts.HIGH_DAYS, "min_history": alerts.HIGH_MIN_HISTORY, "margin_pct": alerts.margin_pct(),
+            "csfloat": csfloat_share(),
             "markets": [{"key": m, "label": market_label(m)} for m in valuator.prefs["enabled_markets"]]}

@@ -7,10 +7,7 @@ import * as containers from './containers.js';
 import * as dialogs from './dialogs.js';
 import { MarketFilter, asideSummary, availableMarkets, bestToSell, bulkNote, noCashLabel, sellHtml, walletOnlyHtml } from './market-filter.js';
 import { applySort, applySortWithin } from './sortable.js';
-import {
-  CATEGORY_FILTERS, cashOnly, debounce, deltaHtml, esc, floatText, groupOf, isStorage, money, number, state, store, thumbHtml,
-  toast,
-} from './util.js';
+import { accountColour, cashOnly, CATEGORY_FILTERS, debounce, deltaHtml, esc, floatText, groupOf, isStorage, money, number, shortName, state, store, thumbHtml, toast } from './util.js';
 
 /** % change along daily values, leaving out each day the number of items changed: adding 50
  *  capsules isn't a gain. With nothing added or removed it's simply last / first. Same rule as the
@@ -41,6 +38,12 @@ const COLUMNS = [
   { key: 'change_30d', label: '30-day change', index: 11 },
 ];
 
+/** The colour you gave a Steam account (Settings), as a small dot before its name. */
+function accountDot(id) {
+  const colour = accountColour(id);
+  return colour ? `<i class="acct-dot" style="background:${colour}" aria-hidden="true"></i>` : '';
+}
+
 export class InventoryView {
   constructor(root, scope, app) {
     this.root = root;
@@ -57,7 +60,7 @@ export class InventoryView {
     root.querySelectorAll('[data-ref]').forEach((el) => { this.refs[el.dataset.ref] = el; });
     this.state = {
       categories: [], q: '', stack: true, range: '90d', showContents: true, groupBy: '', groupOnly: '',
-      moverWindow: 'change_24h',
+      moverWindow: 'change_24h', account: '',
       ...store.get(`view:${scope}`, {}),
     };
     if (!MOVER_WINDOWS.includes(this.state.moverWindow)) this.state.moverWindow = 'change_24h';   // (once 7 weeks)
@@ -68,8 +71,8 @@ export class InventoryView {
   }
 
   persist() {
-    const { categories, stack, range, showContents, groupBy, groupOnly, moverWindow } = this.state;
-    store.set(`view:${this.scope}`, { categories, stack, range, showContents, groupBy, groupOnly, moverWindow });
+    const { categories, stack, range, showContents, groupBy, groupOnly, moverWindow, account } = this.state;
+    store.set(`view:${this.scope}`, { categories, stack, range, showContents, groupBy, groupOnly, moverWindow, account });
   }
 
   /** Stored items are listed alongside everything else (Total tab, toggle on). */
@@ -113,6 +116,15 @@ export class InventoryView {
       if (!cat) this.state.categories = [];
       else if (this.state.categories.includes(cat)) this.state.categories = this.state.categories.filter((c) => c !== cat);
       else this.state.categories = [...this.state.categories, cat];
+      this.persist();
+      this.load();
+    });
+
+    // With several Steam accounts: which one's items to list (each with its items and value).
+    r.accounts.addEventListener('click', (event) => {
+      const chip = event.target.closest('.chip[data-account]');
+      if (!chip || chip.dataset.account === this.state.account) return;
+      this.state.account = chip.dataset.account;
       this.persist();
       this.load();
     });
@@ -225,9 +237,17 @@ export class InventoryView {
           category: this.state.categories.join(','),
           q: this.state.q,
           contents: this.scope === 'total' && !this.state.showContents ? 'hide' : 'show',
+          account: this.state.account || undefined,
         },
       });
       if (ask !== this.loadAsk) return;
+      if (this.state.account && !(data.accounts || []).some((a) => a.id === this.state.account)) {
+        this.state.account = '';             // (that account has gone, or there's only one now)
+        this.persist();
+        this.load();
+        return;
+      }
+      this.renderAccounts(data.accounts || []);
       this.items = data.items;
       this.summary = data.summary;
       this.keepAllItems();
@@ -247,10 +267,24 @@ export class InventoryView {
     }
   }
 
+  /** The account chips: "All accounts", then each account (and items added by hand) with how many
+   *  items and what they're worth. Only with two or more accounts. */
+  renderAccounts(accounts) {
+    const box = this.refs.accounts;
+    box.hidden = accounts.length < 2;
+    if (box.hidden) return;
+    const chip = (id, label, title) => `<button type="button" class="chip" data-account="${esc(id)}" aria-pressed="${
+      (this.state.account || '') === id}"${title ? ` title="${esc(title)}"` : ''}>${label}</button>`;
+    const total = accounts.reduce((sum, a) => sum + a.items, 0);
+    box.innerHTML = `<span class="filter-label">Accounts</span>${chip('', `All <span class="count">${number(total)}</span>`)}${accounts
+      .map((a) => chip(a.id, `${accountDot(a.id)}${esc(a.name)} <span class="count">${number(a.items)}</span>`,
+        `${a.items} items worth ${money(a.value, state.currency)}${a.id === 'manual' ? ' - the ones you added yourself' : ''}`)).join('')}`;
+  }
+
   /** With a filter or search on, fetch the unfiltered list in the background too, so the movers
    *  (which cover everything) open instantly. */
   keepAllItems() {
-    if (!this.state.categories.length && !this.state.q) {
+    if (!this.state.categories.length && !this.state.q && !this.state.account) {
       this.allItems = this.items;
       return;
     }
@@ -376,6 +410,11 @@ export class InventoryView {
     if (f) meta.push(`Float ${esc(f)}`);
     if (item.paint_seed !== null) meta.push(`Seed ${esc(item.paint_seed)}`);
     if (item.name_tag) meta.push(`“${esc(item.name_tag)}”`);
+    const accounts = state.status.settings.steam_accounts || [];
+    if (accounts.length > 1 && item.source === 'steam') {      // whose inventory it's in
+      const account = accounts.find((a) => a.id === item.steam_id);
+      meta.push(`<span class="badge badge-account">${accountDot(item.steam_id)}${esc(account?.name || item.steam_id || 'Steam')}</span>`);
+    }
     // "In Long Holds" rather than "In Storage Unit “Long Holds”": short enough to keep the column narrow.
     const box = item.container_name ? item.container_name.replace(/^Storage Unit “(.+)”$/, '$1') : '';
     const stored = item.container_name
@@ -395,7 +434,7 @@ export class InventoryView {
     // in) says how many entries, since they're changed or removed one at a time. (Steam copies are
     // always one entry each, so for them it would say nothing new.)
     const qty = stacked && item.source === 'manual'
-      ? `${number(item.quantity)}<div class="sub stack-note" title="${esc(`${item.stack_ids.length} separate entries of this item, stacked into one row. Untick "Stack duplicates" to see, change or remove them one at a time.`)}">${number(item.stack_ids.length)} entries</div>`
+      ? `${number(item.quantity)}<div class="sub stack-note" title="${esc(`${item.stack_ids.length} separate entries of this item, stacked into one row. Untick "Stack duplicates" to see, change, or remove them one at a time.`)}">${number(item.stack_ids.length)} entries</div>`
       : number(item.quantity);
     // When stored items are listed separately, a container row shows only its own value
     // (so nothing looks counted twice); otherwise it shows its value including contents.
@@ -434,7 +473,7 @@ export class InventoryView {
       : '';
     return `<tr class="row" tabindex="0" data-key="${esc(key)}" data-i="${index}">
       <td>${thumbHtml(item)}</td>
-      <td data-v="${esc(item.name)}"><div class="item-name">${esc(item.name)} ${sourceBadge}${stored}</div>
+      <td data-v="${esc(item.name)}"><div class="item-name">${esc(shortName(item.name))} ${sourceBadge}${stored}</div>
         ${meta.length ? `<div class="item-meta">${meta.join(' · ')}</div>` : ''}${stickers}</td>
       <td class="col-cat">${esc(item.category_label)}</td>
       <td class="num" data-v="${item.quantity}">${qty}</td>
@@ -471,7 +510,7 @@ export class InventoryView {
     const list = (rows, title) => `<div class="mover-list"><h3>${title}</h3>${rows.length ? `<ol>${rows.map((m) => `
         <li><button type="button" class="mover" data-name="${esc(m.name)}" title="Show details">
           ${thumbHtml({ icon: m.icon, category: 'other' })}
-          <span class="mover-name">${esc(m.name)}${m.quantity > 1 ? ` <span class="muted small">×${number(m.quantity)}</span>` : ''}</span>
+          <span class="mover-name">${esc(shortName(m.name))}${m.quantity > 1 ? ` <span class="muted small">×${number(m.quantity)}</span>` : ''}</span>
           <span class="mover-change">${deltaHtml(m.pct)}<span class="sub">${m.change > 0 ? '+' : '−'}${money(Math.abs(m.change), cur)}</span></span>
         </button></li>`).join('')}</ol>` : '<p class="muted small">Nothing yet - changes appear once the app has a few days of prices.</p>'}</div>`;
     r.movers.innerHTML = list(moved.gainers, 'Up the most') + list(moved.losers, 'Down the most');

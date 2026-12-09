@@ -114,8 +114,10 @@ class JobManager:
                 raise JobBusy(f"'{self.current.label}' is still running. Wait for it to finish or cancel it.")
             if background_update_running():   # not a second copy beside it: twice the requests, both writing
                 since = background_update_started()
+                from . import timefmt
+
                 raise JobBusy("The daily update is already running in the background"
-                              f"{f' (since {since:%H:%M})' if since else ''}. It usually takes 5 to 10 minutes: "
+                              f"{f' (since {timefmt.clock(since)})' if since else ''}. It usually takes 5 to 10 minutes: "
                               "try again once it's done.")
             job = Job(kind, label)
             self.current = job
@@ -156,10 +158,45 @@ jobs = JobManager()
 # ---------------------------------------------------------------------------
 # Job bodies
 # ---------------------------------------------------------------------------
-def sync_job(job: Job, steam_id: str) -> dict[str, Any]:
+def account_name(steam_id: str) -> str:
+    """What you call a Steam account (Settings), else its SteamID."""
+    from . import settings
+
+    found = next((a for a in settings.get_all()["steam_accounts"] if a["id"] == steam_id), None)
+    return (found or {}).get("name") or steam_id
+
+
+def sync_accounts(job: Job, steam_ids: list[str]) -> dict[str, Any]:
+    """Read each Steam account's inventory in turn; then anything that moved from one of yours to
+    another isn't asked about as sold or bought (moves.pair_transfers)."""
+    from . import db, moves
     from .steam_inventory import sync_inventory
 
-    result = sync_inventory(steam_id, job)
+    started = db.utcnow_iso()
+    results: dict[str, Any] = {}
+    for n, steam_id in enumerate(steam_ids, 1):
+        if job.cancelled:
+            break
+        if len(steam_ids) > 1:
+            job.update(message=f"Reading {account_name(steam_id)}'s inventory ({n} of {len(steam_ids)})…")
+        try:
+            results[steam_id] = sync_inventory(steam_id, job)
+        except (ApiError, ValueError) as exc:
+            if len(steam_ids) == 1:
+                raise
+            job.warn(f"{account_name(steam_id)}: Steam sync skipped ({exc}).")
+    if len(results) > 1:
+        with db.connect() as conn:
+            moved = moves.pair_transfers(conn, started)
+        if moved:
+            job.warn(f"{moved} item{'' if moved == 1 else 's'} moved between your accounts.")
+    counted = ("fetched", "added", "updated", "removed", "contents_moved", "changes")
+    totals = {k: sum(int(r.get(k) or 0) for r in results.values()) for k in counted}
+    return {**totals, "steam_id": next(iter(results), None), "accounts": results}
+
+
+def sync_job(job: Job, steam_ids: str | list[str]) -> dict[str, Any]:
+    result = sync_accounts(job, [steam_ids] if isinstance(steam_ids, str) else steam_ids)
     if not job.cancelled:
         job.update(message="Inventory saved. Fetching prices for new items…")
         from .refresh import refresh_prices
@@ -195,12 +232,10 @@ def daily_job(job: Job) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - never stop the update over this
         log.exception("Couldn't back up the data")
         job.warn(f"Couldn't back up your data today ({exc}). Everything else carries on as normal.")
-    steam_id = settings.get("steam_id")
-    if Config.AUTO_SYNC_STEAM and steam_id:
-        from .steam_inventory import sync_inventory
-
+    accounts = [a["id"] for a in settings.get_all()["steam_accounts"]]
+    if Config.AUTO_SYNC_STEAM and accounts:
         try:
-            result["sync"] = sync_inventory(steam_id, job)
+            result["sync"] = sync_accounts(job, accounts)
         except (ApiError, ValueError) as exc:
             job.warn(f"Steam sync skipped: {exc}")
     result["prices"] = refresh_prices(job)
@@ -380,7 +415,7 @@ def current_job() -> dict[str, Any] | None:
     return own
 
 
-def background_update() -> dict[str, Any]:
+def background_update(handoff: bool = False) -> dict[str, Any]:
     """The daily update without the dashboard open (``app.py --update``, run by the Windows
     scheduled task from scripts/install-daily-update.ps1). Runs only when it's due: not before
     DAILY_UPDATE_TIME, not if today's update already happened (e.g. you opened the dashboard), and
@@ -392,10 +427,10 @@ def background_update() -> dict[str, Any]:
     notify.footer = notify.BACKGROUND_FOOTER     # (its notifications say how to stop them)
     now = _now()
     start = daily_update_start(now)
-    if now < start:
+    if now < start and not handoff:       # (finishing what the open app started: whatever the time)
         return {"skipped": f"it's before {start:%H:%M}, when the daily update starts"}
     catching_up = False
-    if not daily_update_due(now, automatic=True):
+    if not daily_update_due(now, automatic=not handoff):
         from .refresh import catch_up_due
 
         if not catch_up_due():
@@ -412,7 +447,7 @@ def background_update() -> dict[str, Any]:
     threading.Thread(target=_keep_marker_fresh, args=(marker, started, job, stop), name="update-marker",
                      daemon=True).start()
     try:
-        _notify_start("daily")
+        _notify_start("handoff" if handoff else "daily")
         try:
             images.backfill()
             result = daily_job(job)
@@ -474,7 +509,9 @@ def _notify_start(kind: str) -> None:
     from . import notify, settings
 
     try:
-        if kind == "daily":
+        if kind == "handoff":
+            title, what = "Finishing today's update in the background", "the rest of today's prices"
+        elif kind == "daily":
             title, what = "Updating your CS2 inventory", "today's prices and exchange rates"
             if Config.AUTO_SYNC_STEAM and settings.get("steam_id"):
                 what += ", and re-reading your Steam inventory"
@@ -506,7 +543,7 @@ def automatic(kind: str, fn: Callable[..., dict[str, Any]]) -> Callable[..., dic
 
 def _notify_update(complete: bool) -> None:
     """A Windows notification saying what an automatic update found (or that it'll try again)."""
-    from . import insights, notify, portfolio
+    from . import insights, notify, portfolio, settings
     from .valuation import Valuator
 
     try:
@@ -514,7 +551,13 @@ def _notify_update(complete: bool) -> None:
             valuator = Valuator()
             frame = portfolio.build_frame(valuator, "total")
             summary = portfolio.summarize(frame, valuator, "total")
-            title, lines = insights.notification_text(insights.update_summary(frame, summary, valuator.base))
+            info = insights.update_summary(frame, summary, valuator.base)
+            # "Only when my total moved at least X %" (Settings): a quieter day says nothing.
+            least = (settings.get_all()["notifications"].get("done_min_pct") or 0)
+            if least and (info.get("today_pct") is None or abs(info["today_pct"]) < least):
+                _notify_weekly()
+                return
+            title, lines = insights.notification_text(info)
         else:
             following = _now() + timedelta(hours=1)
             when = f"at {following:%H}:00" if following.date() == _now().date() else "tomorrow"
@@ -529,7 +572,7 @@ def _notify_update(complete: bool) -> None:
 
 def weekly_due(today=None) -> bool:
     """Whether the weekly summary should go out: once a week, with the first complete update on or
-    after its day (Sunday unless chosen otherwise; Monday's, say, if the PC was off that Sunday).
+    after its day (Monday unless chosen otherwise; Tuesday's, say, if the PC was off that Monday).
     The very first one waits for that day."""
     from . import settings
 
@@ -596,11 +639,31 @@ def find_pictures_now(timeout: float) -> None:
     worker.join(timeout)
 
 
+def check_for_new_version() -> None:
+    """Is a new version out? Asks GitHub at most once a day, and only if that's switched on in Settings."""
+    try:
+        from . import updates
+
+        if updates.due():
+            updates.check()
+    except Exception:  # noqa: BLE001
+        log.exception("Checking for a new version failed")
+
+
 def start_scheduler() -> None:
     """While the dashboard is open: a check at start-up and then on every full hour (see
     scheduled_action). The 12:00 rule only applies to the background task."""
     if not Config.AUTO_DAILY_SNAPSHOT:
         log.info("Daily snapshot scheduler disabled")
+
+        def new_versions_only() -> None:     # (the new-version check has its own switch in Settings)
+            if SHUTDOWN.wait(10):
+                return
+            while not SHUTDOWN.is_set():
+                check_for_new_version()
+                SHUTDOWN.wait(seconds_to_next_hour())
+
+        threading.Thread(target=new_versions_only, name="version-check", daemon=True).start()
         return
 
     def loop() -> None:
@@ -619,6 +682,7 @@ def start_scheduler() -> None:
                 currency.refresh_rates()   # exchange rates kept current between price updates too
             except Exception:  # noqa: BLE001
                 log.exception("Checking exchange rates failed")
+            check_for_new_version()
             try:
                 action = scheduled_action()
                 if action:

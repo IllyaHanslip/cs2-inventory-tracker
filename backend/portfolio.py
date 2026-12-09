@@ -326,6 +326,7 @@ def apply_filters(
     order: str = "desc",
     container_id: int | None = None,
     include_contents: bool = True,
+    account: str | None = None,
 ) -> pd.DataFrame:
     """Category chips combine with OR. Items stored inside containers are listed with
     everything else unless ``include_contents`` is off (then only the "in_container"
@@ -350,6 +351,8 @@ def apply_filters(
     if search:
         for term in search.split():
             mask &= df["search_text"].str.contains(term, regex=False)
+    if account:          # one of your Steam accounts, or "manual": the items you added by hand
+        mask &= (df["source"] == "manual") if account == "manual" else ((df["source"] == "steam") & (df["steam_id"] == account))
 
     out = df[mask]
     column = SORT_COLUMNS.get(sort, "display_value")
@@ -460,6 +463,24 @@ def summarize(df: pd.DataFrame, valuator, scope: str) -> dict[str, Any]:
             changes[col] = held_change(df, col)
     return {"scope": scope, "currency": valuator.base, "total_value": total, "cash_only": valuator.cash_only,
             **stats, **changes}
+
+
+def account_totals(df: pd.DataFrame, accounts: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """With several Steam accounts: each one's items and value (and those added by hand), for the
+    account chips. Empty with one account."""
+    if len(accounts) < 2 or df.empty:
+        return []
+    out = []
+    steam = df[df["source"] == "steam"]
+    for account in accounts:
+        rows = steam[steam["steam_id"] == account["id"]]
+        out.append({"id": account["id"], "name": account["name"] or account["id"], "items": int(rows["quantity"].sum()),
+                    "value": float(rows["total_value"].fillna(0).sum())})
+    manual = df[df["source"] == "manual"]
+    if not manual.empty:
+        out.append({"id": "manual", "name": "Added by hand", "items": int(manual["quantity"].sum()),
+                    "value": float(manual["total_value"].fillna(0).sum())})
+    return out
 
 
 def held_change(df: pd.DataFrame, col: str) -> float | None:

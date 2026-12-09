@@ -11,6 +11,9 @@ a = Analysis(
     [str(ROOT / "app.py")],
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "templates"), "templates"), (str(ROOT / "static"), "static")],
+    # The time zones for Settings > Appearance > Time zone (Windows has no list of its own for Python; the
+    # tzdata package's hook brings its zone files along). Without them, times follow the PC's clock.
+    hiddenimports=["tzdata"],
     # tkinter stays in: it draws the app's own small window (backend/window.py).
     excludes=["pytest", "matplotlib", "IPython", "notebook", "scipy"],
     noarchive=False,

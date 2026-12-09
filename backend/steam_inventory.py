@@ -361,8 +361,11 @@ def sync_inventory(steam_id_input: str, job=None) -> dict[str, Any]:
         # confirm on the Containers tab. Nothing to compare against on the very first sync.
         changes = moves.detect(conn, left, arrived, units, now) if existing else 0
 
-    settings.set_value("steam_id", steam_id)
+    if not settings.get("steam_id"):
+        settings.set_value("steam_id", steam_id)          # (your first account: the default)
     settings.set_value("last_steam_sync", now)
+    synced = settings.get("account_syncs") or {}
+    settings.set_value("account_syncs", {**synced, steam_id: now})
     log.info("Steam sync: %d fetched, %d added, %d updated, %d removed", len(fetched), added, updated, removed)
     return {
         "steam_id": steam_id,

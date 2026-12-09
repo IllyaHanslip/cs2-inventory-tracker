@@ -408,6 +408,7 @@ def item_history(market_hash_name: str, range_key: str, valuator, side: str = "s
     hist = _market_history([market_hash_name], _cutoff(range_key), valuator)
     if hist.empty:
         return {"labels": [], "series": [], "best_markets": [], "currency": base, "cash_only": valuator.cash_only,
+                "trades": trades(market_hash_name, _cutoff(range_key), valuator),
                 "side": side}
     wide = hist.pivot_table(index="date", columns="market", values="gross" if buying else "value", aggfunc="last")
     wide.index = pd.to_datetime(wide.index)
@@ -438,7 +439,25 @@ def item_history(market_hash_name: str, range_key: str, valuator, side: str = "s
         for col in ["valuation"] + sorted(c for c in wide.columns if c != "valuation")
     ]
     return {"labels": [d.strftime("%Y-%m-%d") for d in wide.index], "series": series,
-            "best_markets": leader, "currency": base, "cash_only": valuator.cash_only, "side": side}
+            "best_markets": leader, "currency": base, "cash_only": valuator.cash_only, "side": side,
+            "trades": trades(market_hash_name, _cutoff(range_key), valuator)}
+
+
+def trades(name: str, since: str | None, valuator) -> list[dict[str, Any]]:
+    """When you bought and sold ``name``, and for how much each (in your currency at that day's
+    rate) - for the markers on its price chart. Only entries with a price."""
+    sql = "SELECT kind, happened_at, quantity, price, currency FROM ledger WHERE market_hash_name = ? AND price IS NOT NULL"
+    params: list[Any] = [name]
+    if since:
+        sql += " AND happened_at >= ?"
+        params.append(since)
+    out = []
+    for r in db.query(sql + " ORDER BY happened_at", params):
+        day = r["happened_at"][:10]
+        price = valuator.fx.convert(r["price"], r["currency"], valuator.base, day)
+        if price is not None:
+            out.append({"date": day, "kind": r["kind"], "price": round(float(price), 4), "quantity": r["quantity"]})
+    return out
 
 
 def fill_cash_values(valuator=None) -> int:

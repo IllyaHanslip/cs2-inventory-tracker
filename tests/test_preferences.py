@@ -139,3 +139,30 @@ def test_saving_settings_doesnt_start_a_refresh_unless_something_was_switched_on
     put(client, enabled_markets=["steam"])
     put(client, enabled_markets=["steam", "waxpeer"])          # a market switched on
     assert started == ["refresh", "refresh"]
+
+
+def test_theme_setup_guide_new_versions_and_listings_choices(client):
+    from tests.conftest import HEADERS
+
+    saved = client.put("/api/settings", json={"theme": "light", "guide_done": True, "check_updates": False,
+                                              "listings_on": False}, headers=HEADERS).get_json()["settings"]
+    assert (saved["theme"], saved["guide_done"], saved["check_updates"], saved["listings_on"]) == ("light", True, False, False)
+    for bad in ({"theme": "neon"}, {"guide_done": "yes"}, {"check_updates": 1}, {"listings_on": None}):
+        assert client.put("/api/settings", json=bad, headers=HEADERS).status_code == 400
+    fresh = client.get("/api/status").get_json()
+    assert fresh["settings"]["notifications"]["listings"] is True and fresh["version"] and fresh["has_items"] is False
+
+
+def test_whats_new_remembers_the_newest_version_shown(client):
+    from tests.conftest import HEADERS
+
+    assert client.get("/api/status").get_json()["settings"]["whats_new_seen"] == ""      # none shown yet
+    saved = client.put("/api/settings", json={"whats_new_seen": "1.5.9"}, headers=HEADERS).get_json()["settings"]
+    assert saved["whats_new_seen"] == "1.5.9"
+    assert client.put("/api/settings", json={"whats_new_seen": " 1.6.0 "}, headers=HEADERS).get_json()["settings"]["whats_new_seen"] == "1.6.0"
+    for bad in ("v1.5.9", "1.5", "1.5.9.1", "latest", 159, True, ["1.5.9"], "1.5.9<script>"):
+        response = client.put("/api/settings", json={"whats_new_seen": bad}, headers=HEADERS)
+        assert response.status_code == 400, bad
+        assert "What's new" in response.get_json()["error"]
+    assert client.get("/api/status").get_json()["settings"]["whats_new_seen"] == "1.6.0"      # (a bad one changes nothing)
+    assert client.put("/api/settings", json={"whats_new_seen": ""}, headers=HEADERS).get_json()["settings"]["whats_new_seen"] == ""

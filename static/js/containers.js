@@ -11,7 +11,7 @@ import { openEventPicker } from './event-picker.js';
 import { markKeys } from './keys.js';
 import { collapseOut, enterIn, setBadge } from './motion.js';
 import { doneToast } from './undo.js';
-import { esc, floatText, money, number, relTime, state, store, thumbHtml, toast } from './util.js';
+import { esc, floatText, money, number, relTime, infoButton, shortName, state, store, thumbHtml, tileHtml, toast } from './util.js';
 
 let app;
 // selected: ticked contents (ids), units: other places they can be moved to, lastTicked: for Shift+click.
@@ -189,7 +189,7 @@ export class ContainersView {
   }
 
   async reload() {
-    const grid = this.root.querySelector('#ct-grid');
+    const grid = document.querySelector('#ct-grid');
     grid.classList.add('is-loading');
     // Changes confirmed quickly one after another start several reloads: only the newest one's answer
     // is shown (an older one could put back a row you've just confirmed).
@@ -215,7 +215,7 @@ export class ContainersView {
    *  later sync) slide away, new ones drop in, and the box folds away when the last one goes. */
   async renderChanges() {
     const turn = (this.changesTurn = (this.changesTurn || 0) + 1);   // a newer render wins
-    const box = this.root.querySelector('#ct-changes');
+    const box = document.querySelector('#ct-changes');
     const { changes = [] } = this.changes || {};
     setBadge(document.getElementById('tab-containers-alert'), changes.length,
       changes.length ? `${changes.length} change${changes.length === 1 ? '' : 's'} from Steam to review` : '');
@@ -245,7 +245,7 @@ export class ContainersView {
   /** Rows that have just been settled slide away together - or, when they're all that's left, the
    *  whole yellow box folds away at once (rather than standing empty until the page refreshes). */
   leaveRows(rows) {
-    const card = this.root.querySelector('#ct-changes .changes-card');
+    const card = document.querySelector('#ct-changes .changes-card');
     const left = card ? [...card.querySelectorAll('.change-row:not(.collapsing)')] : [];
     if (card && left.length && left.every((row) => rows.includes(row))) return collapseOut(card, { slide: false });
     return Promise.all(rows.map((row) => collapseOut(row)));
@@ -256,7 +256,8 @@ export class ContainersView {
     box.innerHTML = `<section class="card changes-card" aria-labelledby="changes-title">
       <div class="card-head">
         <div>
-          <h3 id="changes-title">Changes from your Steam syncs <span class="badge badge-warn">${number(changes.length)} to review</span></h3>
+          <div class="titled"><h3 id="changes-title">Changes from your Steam syncs <span class="badge badge-warn">${number(changes.length)} to review</span></h3>${
+            infoButton('the changes from Steam')}</div>
           <p class="muted small">Steam doesn't show what's in your storage units, but it does show items leaving your
             inventory and arriving. After each Steam sync they're listed here: say where something went (a best guess is
             picked: the storage unit already holding the same item) or what it sold for, and what new items cost. Prices
@@ -307,7 +308,7 @@ export class ContainersView {
   async applyAllChanges() {
     // Not rows already confirmed or dismissed on their own (still folding away, or waiting for the
     // app's answer): they'd be sent twice.
-    const rows = [...this.root.querySelectorAll('#ct-changes [data-change]:not(.settling):not(.collapsing)')];
+    const rows = [...document.querySelectorAll('#ct-changes [data-change]:not(.settling):not(.collapsing)')];
     const chosen = [];
     for (const row of rows) {
       try {
@@ -336,24 +337,27 @@ export class ContainersView {
   render() {
     const { containers, summary, currency } = this.data;
     $('#tab-containers-count').textContent = containers.length ? String(containers.length) : '';
-    const tile = (label, value, foot) => `<div class="stat"><div class="stat-label">${esc(label)}</div>
-      <div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></div>`;
-    this.root.querySelector('#ct-stats').innerHTML = [
-      tile('Containers', number(summary.containers), '<span>storage units and other containers</span>'),
-      tile('Items stored', number(summary.items_stored), '<span>across all containers</span>'),
-      tile('Stored value', money(summary.value_stored, currency), '<span>after fees · included in your Total Portfolio</span>'),
+    const tile = (label, value, foot, about) => tileHtml(label, value, foot, { about });
+    document.querySelector('#ct-stats').innerHTML = [
+      tile('Containers', number(summary.containers), '<span>storage units and other containers</span>',
+        "How many storage units (and other containers that hold items) you've recorded here."),
+      tile('Items stored', number(summary.items_stored), '<span>across all containers</span>',
+        'How many items are inside them all, each copy counted.'),
+      tile('Stored value', money(summary.value_stored, currency), '<span>after fees · included in your Total Portfolio</span>',
+        "What everything inside them would fetch, after each market's fees. It's counted in your Total Portfolio too."),
       tile('Space used', summary.capacity ? `${((summary.items_stored / summary.capacity) * 100).toFixed(1)}%` : '—',
-        `<span>${number(summary.items_stored)} of ${number(summary.capacity)} slots</span>`),
+        `<span>${number(summary.items_stored)} of ${number(summary.capacity)} slots</span>`,
+        'How full they are: the items stored, out of all their slots. A storage unit holds up to 1,000.'),
     ].join('');
     const sort = getSort('container-cards');
-    this.root.querySelector('#ct-sort').innerHTML = `<span class="filter-label">Sort</span>${CARD_SORTS.map(([key, label]) => {
+    document.querySelector('#ct-sort').innerHTML = `<span class="filter-label">Sort</span>${CARD_SORTS.map(([key, label]) => {
       const active = sort && sort.key === key;
       const arrow = active ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : '';
       return `<button type="button" class="chip" data-key="${key}" aria-pressed="${Boolean(active)}"
         title="Click to sort - again to reverse, a third time to clear">${label}${arrow}</button>`;
-    }).join('')}`;
+    }).join('')}${infoButton('your containers')}`;
     const sorted = sortItems(containers, 'container-cards', CARD_GETTERS);
-    this.root.querySelector('#ct-grid').innerHTML = sorted.map((c) => this.cardHtml(c, currency)).join('')
+    document.querySelector('#ct-grid').innerHTML = sorted.map((c) => this.cardHtml(c, currency)).join('')
       + `<button type="button" class="container-card new-card" data-act="new">
           <span class="plus">+</span><strong>New container</strong>
           <span class="small">Record what's inside a Storage Unit</span></button>`;
@@ -640,7 +644,7 @@ function renderManager({ container: c, contents, currency, capacity }, candidate
       <div class="add-actions">
         <button type="button" class="btn btn-small" data-act="add-row">+ Another item</button>
         <button type="button" class="btn btn-small" data-act="add-event" title="Pick several items from one tournament at once: they're added to this list for you to check">+ From an event…</button>
-        <button type="button" class="link-btn small" data-act="add-detailed">Add one with stickers, float or a name tag…</button>
+        <button type="button" class="link-btn small" data-act="add-detailed">Add one with stickers, float, or a name tag…</button>
         <span class="spacer"></span>
         <span class="muted small">${number(room)} spaces left</span>
         <button type="button" class="btn btn-primary" data-act="add-submit"${room ? '' : ' disabled'}>Add to container</button>
@@ -709,7 +713,7 @@ function renderContents(contents, currency, animate = false) {
         return `<tr class="row${ticked ? ' ticked' : ''}" tabindex="0" title="Show details" data-i="${i}" data-id="${item.id}" data-name="${esc(item.name.toLowerCase())}" style="--i:${Math.min(i, 20)}">
         <td class="col-check"><input type="checkbox" class="row-check" data-id="${item.id}" aria-label="Tick ${esc(item.name)}"${ticked ? ' checked' : ''}></td>
         <td>${thumbHtml(item)}</td>
-        <td data-v="${esc(item.name)}"><div class="item-name">${esc(item.name)}</div>
+        <td data-v="${esc(item.name)}"><div class="item-name">${esc(shortName(item.name))}</div>
           ${item.stickers.length || item.float_value !== null ? `<div class="item-meta">${[
             item.float_value !== null ? `Float ${Number(item.float_value).toFixed(4)}` : '',
             item.stickers.length ? `${item.stickers.length} sticker${item.stickers.length > 1 ? 's' : ''}` : '',

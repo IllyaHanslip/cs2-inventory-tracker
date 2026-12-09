@@ -93,7 +93,14 @@ def detect(conn, left: list[dict], arrived: list[dict], units: list[dict], now: 
             home = _home_unit(conn, group)                                         # a best guess, or you choose
             found.append(("left", group, group["quantity"], "store" if home else None, home, False))
 
+    from . import listings
+
+    added = 0
     for kind, group, qty, suggestion, uid, sure in found:
+        if kind == "left" and not (suggestion == "store" and sure):   # marked sold from "Listed for sale": not asked again
+            qty -= listings.claim_left(conn, group["market_hash_name"], qty)
+            if qty <= 0:
+                continue
         details = dict(group["details"])
         if kind in ("back", "new"):
             details["steam_item_ids"] = [r["id"] for r in group["rows"]]
@@ -104,7 +111,8 @@ def detect(conn, left: list[dict], arrived: list[dict], units: list[dict], now: 
             (kind, now, group["market_hash_name"], qty, json.dumps(details), suggestion, uid,
              unit.get("before"), unit.get("after"), int(sure)),
         )
-    return len(found)
+        added += 1
+    return added
 
 
 def _unique(row: dict) -> bool:
@@ -260,6 +268,48 @@ def _source_unit(conn, group: dict, deltas: dict[int, int], taken: dict[int, int
 # ---------------------------------------------------------------------------
 # Reviewing and confirming
 # ---------------------------------------------------------------------------
+def pair_transfers(conn, since: str) -> int:
+    """After syncing several of your accounts: an item that left one and arrived in another at this
+    sync moved between your accounts - it wasn't sold, and you didn't buy it. Both changes are
+    settled (what you'd recorded about it, such as what you paid, goes with it). (The other order -
+    gone from one account, then turning up in another at a later sync - is caught by _returned.)
+    Returns how many items it matched."""
+    lefts = [dict(r) for r in conn.execute(
+        "SELECT * FROM inventory_changes WHERE status = 'pending' AND kind = 'left' AND detected_at >= ? ORDER BY id",
+        (since,))]
+    news = [dict(r) for r in conn.execute(
+        "SELECT * FROM inventory_changes WHERE status = 'pending' AND kind = 'new' AND detected_at >= ? ORDER BY id",
+        (since,))]
+    matched = 0
+    for new in news:
+        arrived = json.loads(new["details"])
+        for left in lefts:
+            if new["quantity"] <= 0:
+                break
+            if left["quantity"] <= 0 or left["market_hash_name"] != new["market_hash_name"]:
+                continue
+            went = json.loads(left["details"])
+            if _unique(arrived) != _unique(went):
+                continue
+            if went.get("float_value") is not None and not _same_float(went["float_value"], arrived.get("float_value")):
+                continue
+            take = min(new["quantity"], left["quantity"])
+            for change in (new, left):
+                change["quantity"] -= take
+                if change["quantity"] <= 0:
+                    conn.execute("UPDATE inventory_changes SET status = 'dismissed', resolution = 'moved', resolved_at = "
+                                 "detected_at WHERE id = ?", (change["id"],))
+                else:
+                    conn.execute("UPDATE inventory_changes SET quantity = ? WHERE id = ?", (change["quantity"], change["id"]))
+            keep = {f: went[f] for f in USER_FIELDS if went.get(f) is not None}
+            if keep:
+                for item_id in arrived.get("steam_item_ids") or []:
+                    conn.execute(f"UPDATE items SET {', '.join(f'{f} = ?' for f in keep)} WHERE id = ?",
+                                 (*keep.values(), item_id))
+            matched += take
+    return matched
+
+
 def storage_units() -> list[dict[str, Any]]:
     """Every top-level storage unit, with how many items are listed in it and Steam's own count."""
     rows = db.query(

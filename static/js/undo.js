@@ -49,12 +49,12 @@ export async function undoLast() {
   dismissToast(el);
   if (undo) {
     undo();
-    toast('Undone - everything is back as it was.', 'ok', 5000);
+    toast('Undone - that change has been reversed.', 'ok', 5000);
     return true;
   }
   try {
     await api(`/undo/${token}`, { method: 'POST' });
-    toast('Undone - everything is back as it was.', 'ok', 5000);
+    toast('Undone - that change has been reversed.', 'ok', 5000);
     await refresh();
     return true;
   } catch (error) {

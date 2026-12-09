@@ -68,6 +68,7 @@ def answers(client, item_index: dict[str, int], switch_only: bool = False) -> di
 
     save("status.json", get("/api/status"))
     save("ledger.json", get("/api/ledger"))
+    save("ledger-missing.json", get("/api/ledger/missing"))
     save("alerts.json", get("/api/alerts"))
     if not switch_only:
         save("changes.json", get("/api/changes"))
@@ -105,6 +106,14 @@ def answers(client, item_index: dict[str, int], switch_only: bool = False) -> di
     files["export-watchlist.csv"] = client.get("/api/watchlist.csv").get_data()
     save("alert-history.json", get("/api/alerts/history"))
     save("fall-values.json", get("/api/falls/values"))
+    save("accounts.json", get("/api/accounts"))
+    save("listings.json", get("/api/listings"))
+    first = get("/api/report")
+    months = first["months"][:6]
+    save("report-index.json", {"months": months})
+    for month in months:
+        save(f"report-{month}.json", get(f"/api/report?month={month}"))
+        files[f"report-{month}.csv"] = client.get(f"/api/report.csv?month={month}").get_data()
     for entry in watched["items"]:                              # each one's buying-price history
         key = f"buy:{entry['name']}"
         if key not in item_index:

@@ -55,6 +55,10 @@ def app(tmp_path, monkeypatch):
 
     monkeypatch.setattr(SOURCES["skinport"].sales_client, "get", offline)
     monkeypatch.setattr(SOURCES["steam"].client, "get", offline)   # tests that need it fake the price file
+    from backend import steam_inventory
+
+    monkeypatch.setattr(steam_inventory._profile_client, "get", offline)   # (looking up a profile name)
+    monkeypatch.setattr(steam_inventory._inventory_client, "get", offline)
 
     def csfloat_offline(*args, **kwargs):
         from backend.http_client import ApiError

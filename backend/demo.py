@@ -19,6 +19,8 @@ from .classify import applied_hash_name, categorize, exterior_from_name
 from .valuation import soft_cap
 
 DEMO_OWNER = "DEMO"  # not a SteamID - demo items can never be synced
+DEMO_ALT = "DEMO-ALT"  # a second (made-up) account: the stickers are kept there
+DEMO_ACCOUNTS = [{"id": DEMO_OWNER, "name": "Main"}, {"id": DEMO_ALT, "name": "Trade-up alt"}]
 HISTORY_DAYS = 420
 SOURCE_NOTE = "Demo data (synthetic)"
 
@@ -352,6 +354,10 @@ def seed() -> None:
 
     settings.set_value("base_currency", "USD")
     settings.set_value("steam_id", "")
+    # Two accounts, to show how several look: the loose stickers are on the second.
+    db.execute("UPDATE items SET steam_id = ? WHERE source = 'steam' AND market_hash_name LIKE 'Sticker |%' "
+               "AND container_id IS NULL", (DEMO_ALT,))
+    settings.set_value("steam_accounts", DEMO_ACCOUNTS)
 
     # Those are buying-price totals. The app charts what you'd get after fees, counting big stacks
     # only for what they'd really sell for, so each day is scaled to end exactly at what the live
@@ -388,12 +394,13 @@ DEMO_ALERTS = [
 
 
 # The Watchlist: (item, USD price, where its alerts were measured from as a share of now). The first
-# has fallen 13 % since it was added, so its alert has gone off; one is an item the demo owns.
+# has fallen 13 % since it was added, so its alert has gone off (and measures from there again); the
+# others have moved a little either way, not enough to go off. One is an item the demo owns.
 DEMO_WATCHLIST = [
     ("AK-47 | Asiimov (Field-Tested)", 45.0, 1.15),
-    ("Gallery Case", 1.10, 1.0),
-    ("★ Sport Gloves | Vice (Field-Tested)", 920.0, 1.0),
-    ("Sticker | Vitality (Holo) | Paris 2023", 4.2, 1.0),
+    ("Gallery Case", 1.10, 1.04),
+    ("★ Sport Gloves | Vice (Field-Tested)", 920.0, 0.97),
+    ("Sticker | Vitality (Holo) | Paris 2023", 4.2, 1.06),
 ]
 
 DEMO_WATCHES = [
@@ -415,6 +422,13 @@ DEMO_PAST_ALERTS = [
     (16, "sell", "Dreams & Nightmares Case", 0.95, {"reasons": ["rise"], "pct": 11.2, "days": 30, "market": "Skinport"}),
     (9, "fall", "★ Karambit | Doppler (Factory New)", 0.92, {"pct": -15.4, "market": "CSFloat"}),
     (4, "sell", "Glock-18 | Water Elemental (Minimal Wear)", 1.0, {"reasons": ["high"], "pct": None, "days": 30, "market": "CSFloat"}),
+]
+
+# Listed for sale: (item, market, price as a share of that market's cheapest listing now, how many,
+# days ago). The first is undercut (someone lists cheaper); the second is the cheapest, but up 9 days.
+DEMO_LISTINGS = [
+    ("AWP | Asiimov (Battle-Scarred)", "skinport", 1.06, 1, 2),
+    ("Kilowatt Case", "csfloat", 0.97, 10, 9),
 ]
 
 # Notes on watched items (most have none).
@@ -451,6 +465,15 @@ def _seed_alerts(valuator) -> None:
         added = (datetime.now(timezone.utc) - timedelta(days=18 - 4 * i)).replace(microsecond=0).isoformat()
         db.execute("UPDATE watchlist SET added_at = ?, base_at = ?, note = ? WHERE id = ?",
                    (added, added, DEMO_NOTES.get(name), item_id))
+    from . import listings
+
+    for name, market, share, quantity, days in DEMO_LISTINGS:
+        cheapest = alerts.market_prices(valuator, name, "buy").get(market)
+        item = db.query_one("SELECT id FROM items WHERE market_hash_name = ? ORDER BY id LIMIT 1", (name,))
+        if cheapest and item:
+            listing_id = listings.add(name, market, round(cheapest["value"] * share, 2), quantity, item_id=item["id"])
+            listed = (datetime.now(timezone.utc) - timedelta(days=days, hours=5)).replace(microsecond=0).isoformat()
+            db.execute("UPDATE listings SET listed_at = ? WHERE id = ?", (listed, listing_id))
     alerts.check(valuator)
     # A few that went off before, for the bell's History: (days ago, kind, item, share of today's price, what it said).
     past = []

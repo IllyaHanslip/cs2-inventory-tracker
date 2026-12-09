@@ -29,7 +29,7 @@ def test_three_ways_of_looking_at_it(client):
     assert t["gained"]["value"] == pytest.approx(15 + 8)     # everything sold for, whatever was paid
     assert t["spent"]["value"] == pytest.approx(35)          # A + C + D
     data = client.get("/api/ledger").get_json()
-    assert data["counts"] == {"in": 3, "in_priced": 3, "out": 3, "out_priced": 2}
+    assert data["counts"] == {"in": 3, "in_priced": 3, "out": 3, "out_priced": 2, "out_missing": 2}   # (B: no cost; D: no price)
     assert [e["name"] for e in data["best"]] == ["A"]
 
 
@@ -113,3 +113,65 @@ def test_old_changes_table_is_upgraded(tmp_path, monkeypatch):
     db.execute("INSERT INTO inventory_changes (kind, detected_at, market_hash_name, quantity, details) "
                "VALUES ('new', '2026-11-13', 'X', 1, '{}')")
     assert db.query_one("SELECT COUNT(*) AS n FROM inventory_changes")["n"] == 2
+
+
+def test_a_date_must_be_real_and_not_in_the_future(client):
+    from datetime import date, timedelta
+
+    for bad, said in (("2026-02-30", "doesn't exist"), ((date.today() + timedelta(days=3)).isoformat(), "future"),
+                      ("2011-06-01", "before")):
+        r = client.post("/api/ledger", json={"kind": "in", "name": "Recoil Case", "date": bad}, headers=HEADERS)
+        assert r.status_code == 400 and said in r.get_json()["error"], bad
+    assert client.post("/api/ledger", json={"kind": "in", "name": "Recoil Case", "date": date.today().isoformat()},
+                       headers=HEADERS).status_code == 201
+
+
+def test_recording_can_be_undone_and_an_edit_changes_only_what_it_sends(client):
+    r = client.post("/api/ledger", json={"kind": "in", "name": "Recoil Case", "quantity": 2, "price": 0.5}, headers=HEADERS)
+    answer = r.get_json()
+    assert r.status_code == 201 and answer["undo"]
+    client.post(f"/api/undo/{answer['undo']}", headers=HEADERS)
+    assert not db.query("SELECT * FROM ledger")
+    entry_id = client.post("/api/ledger", json={"kind": "out", "name": "Recoil Case", "quantity": 2, "price": 0.5, "cost": 0.3},
+                           headers=HEADERS).get_json()["id"]
+    db.execute("UPDATE ledger SET price = 0.456789, currency = 'EUR', happened_at = '2026-11-03T18:45:10+00:00' WHERE id = ?",
+               (entry_id,))
+    client.put(f"/api/ledger/{entry_id}", json={"quantity": 3}, headers=HEADERS)
+    row = db.query_one("SELECT * FROM ledger WHERE id = ?", (entry_id,))
+    assert (row["quantity"], row["price"], row["currency"], row["cost"], row["happened_at"]) == (
+        3, 0.456789, "EUR", 0.3, "2026-11-03T18:45:10+00:00")          # its price, currency, and time of day as they were
+
+
+def test_still_holding_says_how_many_have_no_price_yet(client):
+    client.post("/api/items", json={"market_hash_name": "Kilowatt Case", "quantity": 3, "purchase_price": 0.5,
+                                    "purchase_currency": "USD"}, headers=HEADERS)
+    holding = client.get("/api/ledger").get_json()["holding"]
+    assert holding["cost"] == pytest.approx(1.5) and holding["unpriced"] == 3 and holding["profit"] == 0
+
+
+def test_missing_prices_list_what_to_fill_in_and_each_saves_with_undo(client):
+    item = client.post("/api/items", json={"market_hash_name": "Kilowatt Case", "quantity": 3, "purchase_price": 0.5,
+                                           "purchase_currency": "USD"}, headers=HEADERS).get_json()["item"]
+    with db.connect() as conn:
+        ledger.record(conn, "out", "A", 2, 15.0, "USD", cost=10.0, cost_currency="USD")      # both prices: not listed
+        ledger.record(conn, "out", "B", 1, 8.0, "USD")                                       # no cost
+        ledger.record(conn, "out", "D", 1, None, "USD", cost=5.0, cost_currency="USD")       # no price
+        ledger.record(conn, "out", "E", 1, None, "USD")                                      # neither
+        ledger.record(conn, "in", "F", 1, None, "USD")                                       # a purchase: not a sale
+    missing = client.get("/api/ledger/missing").get_json()
+    (held,) = missing["held"]
+    assert held["id"] == item["id"] and held["quantity"] == 3 and held["paid"] == pytest.approx(0.5) and missing["currency"] == "USD"
+    sales = {s["name"]: s for s in missing["sales"]}
+    assert set(sales) == {"B", "D", "E"} and sales["B"]["cost"] is None and sales["D"]["price"] is None
+    # Your own price for the held item: it's priced now (and Undo takes it back)
+    done = client.put(f"/api/items/{item['id']}", json={"custom_price": 0.8, "custom_price_currency": "USD"}, headers=HEADERS).get_json()
+    assert client.get("/api/ledger/missing").get_json()["held"] == []
+    assert client.get("/api/ledger").get_json()["holding"]["unpriced"] == 0
+    client.post(f"/api/undo/{done['undo']}", headers=HEADERS)
+    assert len(client.get("/api/ledger/missing").get_json()["held"]) == 1
+    # A sale's missing cost, then one of two missing prices: it stays listed until it has both
+    client.put(f"/api/ledger/{sales['B']['id']}", json={"cost": 6}, headers=HEADERS)
+    client.put(f"/api/ledger/{sales['E']['id']}", json={"price": 4}, headers=HEADERS)
+    after = {s["name"]: s for s in client.get("/api/ledger/missing").get_json()["sales"]}
+    assert set(after) == {"D", "E"} and after["E"]["price"] == pytest.approx(4) and after["E"]["cost"] is None
+    assert client.get("/api/ledger").get_json()["counts"]["out_missing"] == 2

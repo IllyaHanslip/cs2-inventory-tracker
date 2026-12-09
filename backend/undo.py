@@ -18,10 +18,12 @@ from typing import Any
 from . import db
 
 # Everything an undoable change can touch. Parents first (rows are put back in this order).
-TABLES = ("items", "item_stickers", "item_evidence", "inventory_changes", "ledger", "watchlist")
+TABLES = ("items", "item_stickers", "item_evidence", "inventory_changes", "ledger", "watchlist", "listings")
 # What must be unchanged for an undo to be safe (CSFloat sticker evidence is refreshed by itself,
 # and putting back the copy from a few minutes earlier is harmless).
 WATCHED = ("items", "item_stickers", "inventory_changes", "ledger")
+# Settings an undoable change can touch (removing a Steam account takes it off your list).
+SETTINGS = ("steam_accounts", "steam_id")
 KEEP_SECONDS = 15 * 60   # long after the Undo button has gone; Ctrl+Z works until something else changes
 
 _lock = threading.Lock()
@@ -35,7 +37,10 @@ def capture() -> dict[str, Any]:
         for table in TABLES:
             cursor = conn.execute(f"SELECT * FROM {table}")
             tables[table] = ([d[0] for d in cursor.description], cursor.fetchall())
-    return {"tables": {name: (cols, [tuple(r) for r in rows]) for name, (cols, rows) in tables.items()}}
+        marks = ",".join("?" * len(SETTINGS))
+        kept = {r[0]: r[1] for r in conn.execute(f"SELECT key, value FROM settings WHERE key IN ({marks})", SETTINGS)}
+    return {"tables": {name: (cols, [tuple(r) for r in rows]) for name, (cols, rows) in tables.items()},
+            "settings": {key: kept.get(key) for key in SETTINGS}}
 
 
 def _fingerprint() -> str:
@@ -80,7 +85,14 @@ def restore(token: str) -> str:
             if rows:
                 conn.executemany(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
                                  rows)
+        for key, value in (saved.get("settings") or {}).items():
+            if value is None:
+                conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+            else:
+                conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                             "value = excluded.value", (key, value))
         conn.commit()
+        db.mark_changed()        # (a write past db.connect: whatever was worked out from the data is stale now)
     except Exception:
         conn.rollback()
         with _lock:

@@ -37,6 +37,20 @@ def test_undo_puts_a_removed_item_back_exactly(client):
     assert post(client, f"/api/undo/{r['undo']}").status_code == 400   # only once
 
 
+def test_after_an_undo_the_app_shows_it_back_not_what_it_had_worked_out_before(client):
+    def shown():
+        return {i["name"]: i["quantity"] for i in client.get("/api/items?scope=total").get_json()["items"]}
+
+    post(client, "/api/items", {"market_hash_name": "Recoil Case", "quantity": 8, "purchase_price": 0.5, "purchase_currency": "USD"})
+    item = db.query_one("SELECT id FROM items WHERE market_hash_name = 'Recoil Case'")["id"]
+    assert shown()["Recoil Case"] == 8                        # (worked out once, and kept until the data changes)
+    r = client.delete(f"/api/items/{item}?quantity=3&sold_price=0.8", headers=HEADERS).get_json()
+    assert shown()["Recoil Case"] == 5 and len(client.get("/api/ledger").get_json()["entries"]) == 2
+    post(client, f"/api/undo/{r['undo']}")
+    assert shown()["Recoil Case"] == 8                        # not the 5 it had worked out before the undo
+    assert len(client.get("/api/ledger").get_json()["entries"]) == 1
+
+
 def test_undo_deleting_a_container_with_its_items(client):
     unit = container(client, "Case Stash")
     post(client, f"/api/containers/{unit}/items", {"items": [{"market_hash_name": "Recoil Case", "quantity": 5},

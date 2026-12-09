@@ -77,6 +77,9 @@ def create_app(*, demo: bool = False, reset_demo: bool = False) -> Flask:
     # Templates and static files: next to app.py, or unpacked from the Windows app (PyInstaller).
     app = Flask(__name__, root_path=getattr(sys, "_MEIPASS", None) or str(BASE_DIR))
     app.json.sort_keys = False
+    # The page's scripts and styles: the browser checks it has the newest each time (a quick "not changed"
+    # from this PC), so after an update it never mixes old files with new.
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     app.register_blueprint(bp)
 
     # The dashboard asks for several heavy views at once (both inventory tabs, their insights, the
@@ -123,15 +126,26 @@ def create_app(*, demo: bool = False, reset_demo: bool = False) -> Flask:
     return app
 
 
-def _background_update(url: str) -> int:
+def _wait_for_previous(url: str, seconds: float = 90) -> None:
+    """Until the copy at ``url`` has closed (or ``seconds`` have passed)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and _running_instance(url) is not None:
+        time.sleep(0.5)
+
+
+def _background_update(url: str, handoff: bool = False) -> int:
     """``--update``: the daily update with no window (run by the scheduled task), logged to
-    data/update.log. If the dashboard is open, it keeps itself up to date, so this does nothing."""
+    data/update.log. If the dashboard is open, it keeps itself up to date, so this does nothing.
+    ``handoff``: started by the dashboard as it closed in the middle of its own daily update - wait
+    for it to have closed, then finish the update whatever the time."""
     Config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(Config.DATA_DIR / "update.log", maxBytes=256_000,
                                                    backupCount=1, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
     logging.getLogger().addHandler(handler)
     log = logging.getLogger("update")
+    if handoff:
+        _wait_for_previous(url)
     if _running_instance(url) is not None:
         log.info("The dashboard is open and updates itself - nothing to do.")
         return 0
@@ -139,7 +153,7 @@ def _background_update(url: str) -> int:
         create_app()
         from backend.jobs import background_update
 
-        outcome = background_update()
+        outcome = background_update(handoff=handoff)
     except Exception:  # noqa: BLE001 - log everything, there's no window to show it in
         log.exception("Background update failed")
         return 1
@@ -249,6 +263,8 @@ def main() -> None:
     parser.add_argument("--update", action="store_true",
                         help="refresh prices and save today's snapshot without the dashboard, then exit "
                              "(used by the scheduled daily update)")
+    parser.add_argument("--handoff", action="store_true", help=argparse.SUPPRESS)        # (with --update: see below)
+    parser.add_argument("--after-update", action="store_true", help=argparse.SUPPRESS)   # (a new version, just installed)
     args = parser.parse_args()
     if Config.FROZEN and len(sys.argv) == 1:
         args.open = True   # the Windows app, double-clicked: start and open the dashboard
@@ -264,7 +280,12 @@ def main() -> None:
     url = f"http://{shown_host}:{port}/"
 
     if args.update:
-        sys.exit(_background_update(url))
+        sys.exit(_background_update(url, handoff=args.handoff))
+    if args.after_update:
+        _wait_for_previous(url)              # the version it replaced is still closing
+    from backend.updates import tidy_after_update
+
+    tidy_after_update()
 
     running = _running_instance(url)
     if running is not None:
@@ -300,6 +321,12 @@ def main() -> None:
         _open_browser_when_ready(url)
     try:
         app.run(host=Config.HOST, port=port, debug=Config.DEBUG, use_reloader=False, threaded=True)
+    except KeyboardInterrupt:                # Ctrl+C: today's update finishes in the background, if that's on
+        from backend.autoupdate import hand_off
+        from backend.jobs import jobs
+
+        if jobs.busy() and hand_off(jobs.status()):
+            print("  Today's update will finish in the background.")
     finally:
         SHUTDOWN.set()
 

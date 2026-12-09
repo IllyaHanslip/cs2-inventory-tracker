@@ -5,6 +5,7 @@ import { collapseOut } from './motion.js';
 export const state = {
   status: null,      // /api/status payload
   currency: 'USD',   // base currency
+  touring: false,    // the tour is on (tour.js): Sync Steam and Refresh prices wait until it's over
 };
 
 /** "Values from: Cash-out markets only" is on: markets whose money can't be withdrawn (Steam
@@ -39,6 +40,14 @@ export function safeColor(color) {
   return /^#[0-9a-f]{6}$/i.test(color || '') ? color : null;
 }
 
+// Each Steam account's colour: the one you picked in Settings, else one of the charts' eight hues by its place.
+export const ACCOUNT_COLOURS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#9085e9', '#e66767', '#008300'];
+export function accountColour(id, accounts = state.status?.settings?.steam_accounts || []) {
+  const i = accounts.findIndex((a) => a.id === id);
+  if (i < 0) return null;
+  return safeColor(accounts[i].colour) || ACCOUNT_COLOURS[i % ACCOUNT_COLOURS.length];
+}
+
 const formatters = new Map();
 function formatter(currency, compact, maxDigits = 2) {
   const key = `${currency}|${compact}|${maxDigits}`;
@@ -54,15 +63,47 @@ function formatter(currency, compact, maxDigits = 2) {
   return formatters.get(key);
 }
 
+/** Settings > Appearance choices for how amounts and names read (static/js/theme.js keeps them). */
+export function look() {
+  return window.cs2Theme?.peekLook ? window.cs2Theme.peekLook() : {};      // (not a copy: amounts ask often)
+}
+
+/** "Hide amounts" (P): every amount shows as dots - for a screenshot or a shared screen. */
+export function amountsHidden() {
+  return document.documentElement.dataset.private === '1';
+}
+
+const symbols = new Map();
+function hiddenAmount(currency) {
+  if (!symbols.has(currency)) {
+    let symbol = '';
+    try {
+      symbol = formatter(currency, false, 2).formatToParts(0).find((part) => part.type === 'currency')?.value || '';
+    } catch { /* (a code Intl doesn't know) */ }
+    symbols.set(currency, symbol);
+  }
+  return `${symbols.get(currency)}•••`;
+}
+
 export function money(value, currency = state.currency, { compact = false } = {}) {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
-  if (compact) return formatter(currency, true).format(value);
-  // Pennies matter on cheap items (531 capsules at £0.0504 each), so amounts under £1 get more
-  // decimals: 3 from 10p, 4 below that. Larger amounts keep the usual 2.
+  if (amountsHidden()) return hiddenAmount(currency);
   const size = Math.abs(value);
+  const { decimals, short_amounts: short } = look();
+  if (compact || (short && size >= 1000)) return formatter(currency, true).format(value);
+  // Pennies matter on cheap items (531 capsules at £0.0504 each), so amounts under £1 get more
+  // decimals: 3 from 10p, 4 below that. Larger amounts keep the usual 2. (Or always 2, if chosen.)
+  if (decimals === '2') return formatter(currency, false, 2).format(value);
   if (value > 0 && size < 0.0001) return `< ${formatter(currency, false, 4).format(0.0001)}`;
   const digits = size === 0 || size >= 1 ? 2 : size >= 0.1 ? 3 : 4;
   return formatter(currency, false, digits).format(value);
+}
+
+// "Short wear names": AK-47 | Redline (FT) rather than (Field-Tested) - in the lists only.
+const WEARS = { 'Factory New': 'FN', 'Minimal Wear': 'MW', 'Field-Tested': 'FT', 'Well-Worn': 'WW', 'Battle-Scarred': 'BS' };
+export function shortName(name) {
+  if (!name || !look().short_names) return name;
+  return name.replace(/\((Factory New|Minimal Wear|Field-Tested|Well-Worn|Battle-Scarred)\)$/, (_, wear) => `(${WEARS[wear]})`);
 }
 
 export function number(value, digits = 0) {
@@ -87,16 +128,98 @@ export function deltaHtml(value, { suffix = '' } = {}) {
   return `<span class="delta ${cls}">${arrow} ${sign}${Math.abs(rounded).toFixed(2)}%${esc(suffix)}</span>`;
 }
 
-export function shortDate(iso) {
-  if (!iso) return '';
-  const d = new Date(`${iso.slice(0, 10)}T00:00:00`);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+// ---- Dates and times, as Settings > Appearance asks: the date style, the clock, and the time zone
+// ("auto": as the browser writes them; no time zone: the PC's own).
+const DATE_LOCALES = { dmy_text: 'en-GB', mdy_text: 'en-US', dmy: 'en-GB', mdy: 'en-US', ymd: 'en-CA' };
+const dateFormats = new Map();
+let browserHour12 = null;
+
+function dateFormat(locale, options) {
+  const key = `${locale}|${JSON.stringify(options)}`;
+  if (!dateFormats.has(key)) {
+    let made;
+    try {
+      made = new Intl.DateTimeFormat(locale, options);
+    } catch {
+      const { timeZone, ...rest } = options;         // (a time zone this browser doesn't know: its own)
+      made = new Intl.DateTimeFormat(locale, rest);
+    }
+    dateFormats.set(key, made);
+  }
+  return dateFormats.get(key);
 }
 
-export function longDate(iso) {
+/** The locale and the date parts for a date style. */
+function dateParts(style, { year = true, weekday = false } = {}) {
+  const numeric = style === 'dmy' || style === 'mdy' || style === 'ymd';
+  const options = numeric ? { day: '2-digit', month: '2-digit' } : { day: 'numeric', month: 'short' };
+  if (year) options.year = 'numeric';
+  if (weekday) options.weekday = 'short';
+  return [DATE_LOCALES[style], options];
+}
+
+/** A calendar day as the app keeps them ('2026-12-07'): '7 Dec 2026', 'Dec 7, 2026', '07/12/2026'… as
+ *  chosen. (A day is a day: it isn't moved between time zones.) */
+export function dayText(iso, { year = true, weekday = false } = {}) {
   if (!iso) return '';
-  const d = new Date(`${iso.slice(0, 10)}T00:00:00`);
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const d = new Date(`${String(iso).slice(0, 10)}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const [locale, options] = dateParts(look().date_style || 'auto', { year, weekday });
+  return dateFormat(locale, options).format(d);
+}
+
+export const shortDate = (iso) => dayText(iso, { year: false });
+export const longDate = (iso) => dayText(iso);
+
+/** Clock options: 12- or 24-hour as chosen (or the browser's own). */
+function clockParts(options, locale, seconds) {
+  const clock = look().clock || 'auto';
+  browserHour12 ??= Boolean(new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12);
+  const twelve = clock === '12' || (clock === 'auto' && browserHour12);
+  // 2:30 pm on the 12-hour clock; 09:05 and 00:05 on the 24-hour one.
+  Object.assign(options, { hour: twelve ? 'numeric' : '2-digit', minute: '2-digit' });
+  if (seconds) options.second = '2-digit';
+  if (twelve) options.hour12 = true;
+  else options.hourCycle = 'h23';
+  return options;
+}
+
+/** A moment (an ISO time or a Date): its date and time as chosen, in the chosen time zone. ``date``: false
+ *  for the time alone. */
+export function timeText(at, { date = true, year = true, weekday = false, seconds = false } = {}) {
+  const d = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(d.getTime())) return '';
+  const chosen = look();
+  const style = chosen.date_style || 'auto';
+  const [locale, options] = date ? dateParts(style, { year, weekday }) : [DATE_LOCALES[style], weekday ? { weekday: 'short' } : {}];
+  clockParts(options, locale, seconds);
+  if (chosen.timezone) options.timeZone = chosen.timezone;
+  return dateFormat(locale, options).format(d);
+}
+
+/** A time of day the app keeps as "HH:MM" on the PC's clock (the daily update's): on the chosen clock. */
+export function hhmmText(hhmm) {
+  const [h, m] = String(hhmm || '').split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return String(hhmm || '');
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  const locale = DATE_LOCALES[look().date_style || 'auto'];
+  return dateFormat(locale, clockParts({}, locale, false)).format(d);
+}
+
+/** Today as the app keeps a day ('2026-12-08'), in the chosen time zone (else the PC's). */
+export function todayIso() {
+  const zone = look().timezone;
+  return dateFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', ...(zone ? { timeZone: zone } : {}) }).format(new Date());
+}
+
+/** The PC's own time zone, as the browser reports it. */
+export function pcTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
 }
 
 export function relTime(iso) {
@@ -122,6 +245,18 @@ export function debounce(fn, wait = 250) {
   };
 }
 
+/** How much moves on the page (Settings > Appearance > Animations): 'full'; 'reduced' - nothing slides, glides,
+ *  spins, or pops (colours and fades still change smoothly); or 'off' - nothing animates at all. Until it's
+ *  chosen, Windows' own "reduce animations" setting decides (theme.js puts the answer on the page). */
+export function motionLevel() {
+  const set = document.documentElement.dataset.motion;
+  if (set === 'full' || set === 'reduced' || set === 'off') return set;
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'reduced' : 'full';
+}
+
+/** Less than full motion: things change in place instead of moving. */
+export const calm = () => motionLevel() !== 'full';
+
 // localStorage can be unavailable (private mode, blocked storage) - never let it break the page.
 export const store = {
   get(key, fallback) {
@@ -144,8 +279,13 @@ export const store = {
   },
 };
 
-/** Where messages go: the page's corner, or - while a window is open, when nothing outside it can
- *  be clicked - that window's corner, so a message's button (Undo) still works. */
+/** Where messages go: by the messages button (at the bottom right, unless you've moved it) - while a window
+ *  is open, when nothing outside it can be clicked, in a place of the window's own at the same spot on the
+ *  screen, so a message's button (Undo) still works. messages.js says where (setToastPlacer). */
+let placeToasts = () => {};
+export function setToastPlacer(fn) {
+  placeToasts = fn;
+}
 function toastArea() {
   const modal = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal')).pop();
   if (!modal) return document.getElementById('toasts');
@@ -156,6 +296,7 @@ function toastArea() {
     area.setAttribute('aria-live', 'polite');
     modal.append(area);
   }
+  placeToasts();          // (each time: the window may have changed size - its messages keep off its buttons)
   return area;
 }
 
@@ -181,7 +322,9 @@ if (typeof window !== 'undefined') {
  *  message element (close it early with dismissToast), or null while the page is being left. */
 export function toast(message, kind = 'info', timeout = 0, { action = null } = {}) {
   if (pageLeaving) return null;
-  const id = recordMessage(kind, message);
+  const shown = popsUp(kind, action);
+  const id = recordMessage(kind, message, !shown);
+  if (!shown) return null;             // (kept in the list, and counted on the button)
   const box = toastArea();
   const key = `${kind}|${message}`;
   if (!action) {
@@ -227,6 +370,15 @@ export function toast(message, kind = 'info', timeout = 0, { action = null } = {
   const showing = [...box.querySelectorAll('.toast:not(.collapsing)')];
   showing.slice(0, Math.max(0, showing.length - TOAST_MAX)).forEach((old) => dismissToast(old));
   return el;
+}
+
+/** Settings > Appearance > Messages that pop up: all of them, the important ones (warnings, errors, and any with a
+ *  button, such as Undo), or none - the rest only add to the number on the recent messages button. */
+function popsUp(kind, action) {
+  const level = (typeof window !== 'undefined' && window.cs2Theme?.peekLook?.().popups) || 'all';
+  if (level === 'count') return false;
+  if (level === 'important') return Boolean(action) || kind === 'warn' || kind === 'error';
+  return true;
 }
 
 /** Runs a message's time down, paused while it's pointed at, has the focus, or the page is hidden. */
@@ -306,13 +458,14 @@ function saveMessages(list) {
   if (typeof document !== 'undefined') document.dispatchEvent(new CustomEvent('cs2t:messages'));
 }
 
-function recordMessage(kind, text) {
+/** ``quiet``: it didn't pop up (Settings > Appearance > Messages that pop up), so it counts as new on the button. */
+function recordMessage(kind, text, quiet = false) {
   const list = messageHistory();
   const at = list.findIndex((m) => m.kind === kind && m.text === text);
   const count = at >= 0 ? (list[at].count || 1) + 1 : 1;
   if (at >= 0) list.splice(at, 1);
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  list.unshift({ id, kind, text, at: Date.now(), count, seen: false });
+  list.unshift({ id, kind, text, at: Date.now(), count, seen: false, ...(quiet ? { quiet: true } : {}) });
   saveMessages(list);
   return id;
 }
@@ -343,6 +496,20 @@ const CATEGORY_ICONS = {
   container: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8l9-4 9 4v9l-9 4-9-4z"/><path d="M3 8l9 4 9-4M12 12v9"/></svg>',
   other: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12l8-8h8v8l-8 8z"/><circle cx="16" cy="8" r="1.5"/></svg>',
 };
+
+/** The "i" beside a section's name (``kind`` 'section') or a tile's ('tile'): info.js brings it alive. (Its "i" is
+ *  drawn, not text, so the name beside it reads as it did.) */
+export function infoButton(name, kind = 'section') {
+  return `<button type="button" class="info-btn" data-for="${kind}" aria-label="About ${esc(name)}"></button>`;
+}
+
+/** A tile: its name, figure, and the line under it - ``about``, what it counts and how, shown by its "i" (and its
+ *  name, pointed at); a new line in it starts a new paragraph. ``attrs``: more on the tile itself. */
+export function tileHtml(label, value, foot = '', { about = '', attrs = '' } = {}) {
+  return `<div class="stat" data-name="${esc(label)}"${about ? ` data-about="${esc(about)}"` : ''}${attrs}>
+    <div class="stat-label"><span>${esc(label)}</span>${about ? infoButton(label, 'tile') : ''}</div>
+    <div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></div>`;
+}
 
 /** Thumbnail with Steam image when available, else a category glyph. */
 export function thumbHtml(item, size = '') {

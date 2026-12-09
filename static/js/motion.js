@@ -1,6 +1,8 @@
 // Small touches of motion: a highlight that slides between a toggle's options, an underline that
 // slides between tabs, and boxes that keep their height while you flip toggles (so the page doesn't
-// jump). Everything is quick, and switched off when the system asks for reduced motion (style.css).
+// jump). Everything is quick, and stays still when Animations (Settings > Appearance) is Reduced or Off.
+
+import { calm } from './util.js';
 
 /** Every toggle (.segmented) gets a highlight that slides to the chosen option - including toggles
  *  added later (the item detail's chart range, for example). */
@@ -49,7 +51,8 @@ function setupToggle(group) {
   place();
 }
 
-/** The main tabs: one underline that slides to the selected tab. */
+/** The main tabs: one underline that slides to the selected tab - kept under it whenever any tab changes size
+ *  or place (customising adds and moves tabs, names shorten to fit, counts come and go). */
 function setupTabs(tabs) {
   if (!tabs) return;
   const ink = document.createElement('span');
@@ -57,19 +60,34 @@ function setupTabs(tabs) {
   ink.setAttribute('aria-hidden', 'true');
   tabs.append(ink);
   tabs.classList.add('has-ink');
+  let frame = 0;
   const place = () => {
-    const tab = tabs.querySelector('[aria-selected="true"]');
-    if (!tab) return;
+    frame = 0;
+    const tab = tabs.querySelector('[role="tab"][aria-selected="true"]:not([hidden])');
+    if (!tab || !tab.offsetWidth) {
+      ink.style.width = '0px';
+      return;
+    }
     ink.style.width = `${tab.offsetWidth}px`;
     ink.style.transform = `translateX(${tab.offsetLeft}px)`;
     if (!ink.classList.contains('ready')) requestAnimationFrame(() => ink.classList.add('ready'));
   };
-  new MutationObserver(place).observe(tabs, { subtree: true, attributes: true, attributeFilter: ['aria-selected'] });
-  new ResizeObserver(place).observe(tabs);
+  const soon = () => { if (!frame) frame = requestAnimationFrame(place); };
+  const sizes = new ResizeObserver(soon);
+  const watch = () => {
+    sizes.disconnect();
+    sizes.observe(tabs);
+    tabs.querySelectorAll('[role="tab"], .tab-add').forEach((tab) => sizes.observe(tab));
+  };
+  new MutationObserver((records) => {
+    if (records.some((r) => r.type === 'childList' && r.target === tabs)) watch();
+    place();
+  }).observe(tabs, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-selected', 'hidden', 'class'] });
+  watch();
   place();
 }
 
-const REDUCED = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const REDUCED = () => calm();     // (asked when needed: util.js loads this module too)
 
 /** Something leaving: it fades (sliding a little right, unless ``slide`` is false), then folds its
  *  height away so whatever is below closes the gap smoothly. Resolves when it's gone from view; the

@@ -193,6 +193,28 @@ def enable(at: str) -> dict[str, Any]:
     return {**status(refresh=True), "signin": triggers != "hourly"}
 
 
+def hand_off(job: dict[str, Any] | None) -> bool:
+    """Closing the app while its own daily update runs: if updating while the app is closed is
+    switched on, start that update now (it waits for the app to have closed, then carries on where
+    this one got to - the prices fetched so far are kept). True if it was handed over; with it
+    switched off (or another kind of job running), False: the caller asks before stopping."""
+    if not job or job.get("kind") != "daily" or not supported():
+        return False
+    try:
+        if not status().get("on"):
+            return False
+        where = runner()
+        subprocess.Popen(f'"{where["runner"]}" {where["args"]} --handoff', cwd=where["dir"], close_fds=True,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                         | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, ValueError) as exc:
+        log.warning("Couldn't hand today's update over to the background (%s)", exc)
+        return False
+    log.info("Today's update handed over to the background")
+    return True
+
+
 def disable() -> dict[str, Any]:
     """Switch updating while the app is closed off (removes the scheduled task)."""
     if not supported():

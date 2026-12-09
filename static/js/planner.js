@@ -9,12 +9,13 @@
 
 import { api } from './api.js';
 import * as dialogs from './dialogs.js';
+import { renderListingsCard } from './listings.js';
 import { marketLink, noCashLabel } from './market-filter.js';
 import { collapseOut, setBadge, steady } from './motion.js';
 import { choose, prepare } from './plan-calc.js';
 import { applySort } from './sortable.js';
 import { pageDoneToast } from './undo.js';
-import { CATEGORY_FILTERS, debounce, esc, groupOf, money, number, store, thumbHtml, toast } from './util.js';
+import { CATEGORY_FILTERS, debounce, esc, groupOf, money, number, shortName, store, thumbHtml, tileHtml, toast } from './util.js';
 
 const SNAP_PX = 8;             // dragging this close to the filters' maximum lands on it exactly
 const CATEGORIES = CATEGORY_FILTERS.filter(([key]) => key !== 'storage');   // storage units aren't sold
@@ -176,6 +177,7 @@ export class PlannerView {
   /** Fetch what to plan from (on first showing the tab, and after prices or the inventory change). */
   async reload() {
     const ask = (this.ask = (this.ask || 0) + 1);
+    renderListingsCard((name) => dialogs.openItemByName(name));   // (beside the plan, not waiting on it)
     try {
       const data = await api('/sell-candidates');
       if (ask !== this.ask) return;
@@ -316,7 +318,7 @@ export class PlannerView {
         Most recently kept first.</p>
       <ul class="kept-list">${items.map((item) => `<li class="kept-item">
         ${thumbHtml({ icon: item.icon, category: 'other' })}
-        <div class="kept-what"><div class="item-name" title="${esc(item.name)}">${esc(item.name)}</div>
+        <div class="kept-what"><div class="item-name" title="${esc(item.name)}">${esc(shortName(item.name))}</div>
           <div class="sub">${number(item.quantity)} kept${esc(where(item))} · ${esc(worth(item))}</div></div>
         <button type="button" class="btn btn-small" data-unkeep="${esc(item.lot)}" title="Let the plan sell this again">Unkeep</button>
       </li>`).join('')}</ul>`;
@@ -437,19 +439,21 @@ export class PlannerView {
     const cur = this.data.currency;
     const target = this.target();
     const units = d.steps.reduce((sum, s) => sum + s.units, 0);
-    const tile = (label, value, foot) => `<div class="stat"><div class="stat-label">${esc(label)}</div>
-      <div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></div>`;
+    const tile = (label, value, foot, about) => tileHtml(label, value, foot, { about });
     this.el.stats.innerHTML = target > 0 ? [
-      tile('You raise', money(d.achieved, cur), `<span>target ${esc(money(target, cur))}${d.achieved > target ? ` · ${esc(money(d.achieved - target, cur))} over` : ''}</span>`),
-      tile('Items to sell', number(units), `<span>${number(d.steps.length)} different item${d.steps.length === 1 ? '' : 's'}</span>`),
-      tile('Markets', number(d.by_market.length), `<span>${d.by_market.map((m) => esc(m.label)).join(', ') || '—'}</span>`),
+      tile('You raise', money(d.achieved, cur), `<span>target ${esc(money(target, cur))}${d.achieved > target ? ` · ${esc(money(d.achieved - target, cur))} over` : ''}</span>`,
+        "What this plan brings in: cash in hand, after selling and withdrawal fees - and how far over your target it goes, as whole items can't be split."),
+      tile('Items to sell', number(units), `<span>${number(d.steps.length)} different item${d.steps.length === 1 ? '' : 's'}</span>`,
+        'How many items the plan sells (each copy counted), and how many different ones.'),
+      tile('Markets', number(d.by_market.length), `<span>${d.by_market.map((m) => esc(m.label)).join(', ') || '—'}</span>`,
+        'How many markets the plan sells on, and which. The Listing guide by market says what to list on each.'),
     ].join('') : '';
     steady(this.el.stats);
 
     const body = this.el.table.querySelector('tbody');
     body.innerHTML = d.steps.map((s, i) => `<tr class="row" data-i="${i}" data-view="${esc(s.name)}" tabindex="0" title="Show details">
         <td>${thumbHtml({ icon: s.icon, category: 'other' })}</td>
-        <td data-v="${esc(s.name)}"><div class="item-name">${esc(s.name)}${s.high30 ? ` <span class="badge badge-high" title="What one brings in on ${esc(s.high30.label)} now is more than on any of the last ${s.high30.days} days (that market compared with itself): a good time to sell">30-day high</span>` : ''}</div></td>
+        <td data-v="${esc(s.name)}"><div class="item-name">${esc(shortName(s.name))}${s.high30 ? ` <span class="badge badge-high" title="What one brings in on ${esc(s.high30.label)} now is more than on any of the last ${s.high30.days} days (that market compared with itself): a good time to sell">30-day high</span>` : ''}</div></td>
         <td class="num strong" data-v="${s.units}">${number(s.units)}<div class="sub">of ${number(s.held)}</div></td>
         <td data-v="${esc(s.markets.map((m) => m.label).join(', '))}">${s.markets.map((m) => `${number(m.units)} on ${marketLink(m.label, m.url)}
           <span class="muted small">at ${money(m.net, cur)}${m.wallet ? ` · ${esc(noCashLabel(m.market, true))}` : ''}</span>`).join('<br>')}</td>

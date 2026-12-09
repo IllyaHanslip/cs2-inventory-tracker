@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from datetime import date, datetime, timedelta
 from functools import wraps
 from typing import Any
 
@@ -11,7 +12,7 @@ from flask import Blueprint, Response, jsonify, make_response, request
 
 from config import Config
 
-from . import (alerts, autoupdate, backup, bulk, watchlist, catalogue, comparables, db, evidence, events, fees, history, images, insights, ledger, memo, moves,
+from . import (alerts, autoupdate, backup, bulk, listings, report, updates, watchlist, catalogue, comparables, db, evidence, events, fees, history, images, insights, ledger, memo, moves,
                planner,
                portfolio, settings, storage, undo)
 from .classify import APPLIED_KINDS, CATEGORIES, EXTERIORS, applied_hash_name, exterior_from_float, exterior_from_name
@@ -147,9 +148,14 @@ def status():
         prices_updated=newest,
         last_daily_update=saved.get("last_daily_update"),
         daily_update_time=prefs["daily_update_time"],
+        price_hours=Config.PRICE_TTL_HOURS,          # (the open dashboard refreshes prices once they're this old)
         fees={"checked": fees.FEES_CHECKED, "markets": fee_rows},
         job=current_job(),
         backups=backup.status(),
+        update=updates.status(),
+        version=updates.VERSION,
+        frozen=bool(Config.FROZEN),
+        has_items=bool(db.query_one("SELECT 1 FROM items LIMIT 1")),
         categories=CATEGORIES,
         exteriors=EXTERIORS,
         applied_kinds=list(APPLIED_KINDS),
@@ -176,6 +182,66 @@ def update_settings():
     if updated["fall_all"] != previous["fall_all"]:
         alerts.sync_auto_falls(Valuator())     # "watch everything you own for a fall": applied straight away
     return jsonify(settings=updated, job=job, fall_all=alerts.fall_all_summary())
+
+
+# Your own background picture (Settings > Appearance): kept next to your data, never sent anywhere.
+PICTURE_MAX = 8 * 1024 * 1024
+PICTURE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+
+
+def _picture_kind(head: bytes) -> str | None:
+    """png, jpg or webp from the file's first bytes (what it says it is doesn't count)."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _picture_files():
+    return [Config.DATA_DIR / f"background.{kind}" for kind in PICTURE_TYPES]
+
+
+@bp.post("/appearance/picture")
+def upload_picture():
+    if request.content_length and request.content_length > PICTURE_MAX + 64_000:
+        raise ValueError("That picture is too big - pick one under 8 MB.")
+    upload = request.files.get("picture")
+    if upload is None or not upload.filename:
+        raise ValueError("Choose a picture (PNG, JPEG, or WebP).")
+    data = upload.stream.read(PICTURE_MAX + 1)
+    if len(data) > PICTURE_MAX:
+        raise ValueError("That picture is too big - pick one under 8 MB.")
+    kind = _picture_kind(data[:16])
+    if kind is None:
+        raise ValueError("That isn't a PNG, JPEG, or WebP picture.")
+    Config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for old in _picture_files():
+        old.unlink(missing_ok=True)
+    (Config.DATA_DIR / f"background.{kind}").write_bytes(data)
+    tag = f"{kind}-{int(datetime.now().timestamp())}"
+    # (a new picture starts with its middle kept in view)
+    return jsonify(settings=settings.update({"appearance": {"picture": tag, "picture_x": 50, "picture_y": 50, "picture_zoom": 100}}))
+
+
+@bp.get("/appearance/picture")
+def get_picture():
+    for path in _picture_files():
+        if path.is_file():
+            response = make_response(path.read_bytes())
+            response.headers["Content-Type"] = PICTURE_TYPES[path.suffix[1:]]
+            response.headers["Cache-Control"] = "private, max-age=31536000"   # (a new picture has a new ?v=)
+            return response
+    raise NotFoundError("No background picture saved.")
+
+
+@bp.delete("/appearance/picture")
+def remove_picture():
+    for path in _picture_files():
+        path.unlink(missing_ok=True)
+    return jsonify(settings=settings.update({"appearance": {"picture": "", "picture_x": 50, "picture_y": 50, "picture_zoom": 100}}))
 
 
 # ---------------------------------------------------------------------------
@@ -205,12 +271,86 @@ def autoupdate_switch():
 # ---------------------------------------------------------------------------
 @bp.post("/steam/sync")
 def steam_sync():
-    raw = _body().get("steam_id") or settings.get("steam_id")
-    if not raw:
-        raise ValueError("Enter your SteamID64 or Steam profile URL first.")
-    steam_id = resolve_steam_id(raw)
-    job = jobs.start("sync", "Steam inventory sync", sync_job, steam_id)
+    if Config.DEMO:
+        raise ValueError("The demo's items are made up, so there's no Steam inventory to read. Try the app with your own!")
+    raw = (_body().get("steam_id") or "").strip()
+    accounts = settings.get_all()["steam_accounts"]
+    if raw:                                   # one you typed: added to your accounts if it's new
+        steam_id = resolve_steam_id(raw)
+        if steam_id not in [a["id"] for a in accounts]:
+            settings.update({"steam_accounts": [*accounts, {"id": steam_id, "name": ""}]})
+        ids = [steam_id]
+    else:
+        ids = [a["id"] for a in accounts]
+        if not ids:
+            raise ValueError("Enter your SteamID64 or Steam profile URL first.")
+    job = jobs.start("sync", "Steam inventory sync" if len(ids) == 1 else "Steam sync (every account)", sync_job, ids)
     return jsonify(job=job.to_dict()), 202
+
+
+@bp.get("/accounts")
+def list_accounts():
+    """Your Steam accounts, each with how many items it has and when it was last read."""
+    synced = settings.get("account_syncs") or {}
+    counts = {r["steam_id"]: r for r in db.query(
+        "SELECT steam_id, COUNT(*) AS rows, COALESCE(SUM(quantity), 0) AS items FROM items WHERE source = 'steam' "
+        "GROUP BY steam_id")}
+    return jsonify(accounts=[{**a, "items": int((counts.get(a["id"]) or {}).get("items") or 0),
+                              "synced_at": synced.get(a["id"])} for a in settings.get_all()["steam_accounts"]],
+                   max=settings.MAX_ACCOUNTS)
+
+
+@bp.post("/accounts")
+def add_account():
+    data = _body()
+    steam_id = resolve_steam_id(_text(data.get("steam_id"), "SteamID64 or profile URL", 200, required=True))
+    accounts = settings.get_all()["steam_accounts"]
+    if steam_id in [a["id"] for a in accounts]:
+        raise ValueError("That account is already on your list.")
+    settings.update({"steam_accounts": [*accounts, {"id": steam_id, "name": _text(data.get("name"), "Name", 40) or ""}]})
+    if not settings.get("steam_id"):
+        settings.set_value("steam_id", steam_id)
+    return list_accounts()
+
+
+@bp.put("/accounts/<steam_id>")
+def rename_account(steam_id: str):
+    """A new name for one of your accounts, and/or its colour (checked by settings)."""
+    data = _body()
+    changes = {}
+    if "name" in data or "colour" not in data:
+        changes["name"] = _text(data.get("name"), "Name", 40) or ""
+    if "colour" in data:
+        changes["colour"] = str(data.get("colour") or "")
+    accounts = settings.get_all()["steam_accounts"]
+    if steam_id not in [a["id"] for a in accounts]:
+        raise NotFoundError("That account isn't on your list.")
+    settings.update({"steam_accounts": [{**a, **changes} if a["id"] == steam_id else a for a in accounts]})
+    return list_accounts()
+
+
+@bp.delete("/accounts/<steam_id>")
+@undoable("Remove account")
+def remove_account(steam_id: str):
+    """Take an account off your list - and, with ``items=1``, its items (and what you'd recorded
+    inside its storage units) out of the app. Undo puts them back."""
+    accounts = settings.get_all()["steam_accounts"]
+    if steam_id not in [a["id"] for a in accounts]:
+        raise NotFoundError("That account isn't on your list.")
+    removed = 0
+    if request.args.get("items") == "1":
+        with db.connect() as conn:
+            ids = [r[0] for r in conn.execute("SELECT id FROM items WHERE source = 'steam' AND steam_id = ?", (steam_id,))]
+            for chunk in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+                marks = ",".join("?" * len(chunk))
+                removed += conn.execute(f"DELETE FROM items WHERE container_id IN ({marks})", chunk).rowcount
+                conn.execute(f"DELETE FROM item_stickers WHERE item_id IN ({marks})", chunk)
+                removed += conn.execute(f"DELETE FROM items WHERE id IN ({marks})", chunk).rowcount
+    rest = [a for a in accounts if a["id"] != steam_id]
+    settings.update({"steam_accounts": rest})
+    if settings.get("steam_id") == steam_id:
+        settings.set_value("steam_id", rest[0]["id"] if rest else "")
+    return jsonify(removed=steam_id, items=removed)
 
 
 @bp.post("/prices/refresh")
@@ -246,6 +386,7 @@ def list_items():
     categories = [c for c in request.args.get("category", "").split(",") if c]
     include_contents = request.args.get("contents", "show") != "hide"
     search = request.args.get("q", "")
+    account = request.args.get("account") or None
     filtered = portfolio.apply_filters(
         frame,
         categories=categories,
@@ -253,11 +394,12 @@ def list_items():
         sort=request.args.get("sort", "value"),
         order=request.args.get("order", "desc"),
         include_contents=include_contents,
+        account=account,
     )
     # Each category chip's count: how many you'd see picking it, with the search as it is.
     counts: dict[str, int] = {}
     if not frame.empty:
-        searched = portfolio.apply_filters(frame, search=search) if search.strip() else frame
+        searched = portfolio.apply_filters(frame, search=search, account=account) if search.strip() or account else frame
         # (A search finds stored items even with "Show stored items" off, as the list does.)
         listed = searched if include_contents or search.strip() else searched[searched["container_id"].isna()]
         counts = {k: int(v) for k, v in portfolio.filter_category(listed).value_counts().items()}
@@ -266,6 +408,7 @@ def list_items():
         scope=scope,
         summary=portfolio.summarize(frame, valuator, scope),
         counts=counts,
+        accounts=portfolio.account_totals(frame, valuator.prefs["steam_accounts"]),
         items=portfolio.to_records(filtered),
     )
 
@@ -734,6 +877,11 @@ def resolve_suggested_changes():
 # ---------------------------------------------------------------------------
 # Profit & loss: items bought and sold, priced where you gave a price
 # ---------------------------------------------------------------------------
+def _unpriced(frame):
+    """Items you hold with what you paid but no market price yet (counted as worth what you paid)."""
+    return frame[frame["purchase_value"].notna() & frame["total_value"].isna()] if not frame.empty else frame
+
+
 @bp.get("/ledger")
 def ledger_summary():
     valuator = Valuator()
@@ -741,9 +889,26 @@ def ledger_summary():
     held = portfolio.summarize(frame, valuator, "total")
     holding = None
     if held.get("purchase_value"):
+        unpriced = _unpriced(frame)
         holding = {"cost": held["purchase_value"], "profit": held["profit"],
-                   "value": held["purchase_value"] + (held["profit"] or 0.0)}
+                   "value": held["purchase_value"] + (held["profit"] or 0.0),
+                   "unpriced": int(unpriced["quantity"].sum()) if not unpriced.empty else 0}
     return jsonify(ledger.summary(holding))
+
+
+@bp.get("/ledger/missing")
+def ledger_missing():
+    """Profit & Loss's missing prices: items you hold with what you paid but no market price yet, and
+    sales without what they sold for, what you paid, or both - each to fill in."""
+    valuator = Valuator()
+    frame = portfolio.build_frame(valuator, "total", with_changes=False)
+    held = [{"id": r["id"], "name": r["name"], "market_hash_name": r["market_hash_name"], "quantity": r["quantity"],
+             "paid": r["purchase_value"] / max(1, r["quantity"]), "icon": r["icon"], "where": r["container_name"]}
+            for r in portfolio.to_records(_unpriced(frame))]
+    fields = ("id", "name", "market_hash_name", "quantity", "price", "cost", "happened_at", "icon")
+    sales = [{k: e[k] for k in fields} for e in ledger.entries(base=valuator.base)
+             if e["kind"] == "out" and (e["price"] is None or e["cost"] is None)]
+    return jsonify(currency=valuator.base, held=held, sales=sales)
 
 
 def _ledger_fields(data: dict[str, Any], creating: bool) -> dict[str, Any]:
@@ -757,11 +922,20 @@ def _ledger_fields(data: dict[str, Any], creating: bool) -> dict[str, Any]:
     if when:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(when)):
             raise ValueError("Date must look like 2026-11-13.")
+        try:
+            day = date.fromisoformat(str(when))
+        except ValueError:
+            raise ValueError("That date doesn't exist - check the day and month.") from None
+        if day > date.today() + timedelta(days=1):          # (a day's slack for time zones ahead of the PC's)
+            raise ValueError("The date can't be in the future.")
+        if day.year < 2013:
+            raise ValueError("That's before Counter-Strike had skins - check the year.")
         fields["happened_at"] = f"{when}T12:00:00+00:00"
     return fields
 
 
 @bp.post("/ledger")
+@undoable("Record")
 def ledger_add():
     data = _body()
     name = catalogue.canonical(_text(data.get("name"), "Item name", 200, required=True))
@@ -890,10 +1064,11 @@ def watchlist_csv():
     valuator = Valuator()
     base = valuator.base
     rows = [[w["name"], _round(w["target"]), w["note"] or "", _round(w["now"]), w["best_label"] or "",
-             _round(w["change_pct"], 2), _round(w["low30"]), _round(w["high30"]), base, (w["added_at"] or "")[:10]]
+             _round(w["change_pct"], 2), _round(w["change_30d"], 2), _round(w["low30"]), _round(w["high30"]),
+             _round(w["above_low_pct"], 2), base, (w["added_at"] or "")[:10]]
             for w in watchlist.rows(valuator)]
-    return _csv(["name", "max price", "note", "you'd pay now", "cheapest on", "since added %", "30-day low", "30-day high",
-                 "currency", "added"], rows, "watchlist")
+    return _csv(["name", "max price", "note", "you'd pay now", "cheapest on", "since added %", "30-day change %", "30-day low",
+                 "30-day high", "above 30-day low %", "currency", "added"], rows, "watchlist")
 
 
 def _round(value: Any, places: int = 4) -> Any:
@@ -948,6 +1123,92 @@ def add_fall_watch():
 def delete_fall_watch(watch_id: int):
     alerts.unwatch_fall(watch_id)
     return jsonify(deleted=True)
+
+
+# ---------------------------------------------------------------------------
+# Listed for sale
+# ---------------------------------------------------------------------------
+@bp.get("/listings")
+def get_listings():
+    """Everything you've listed, with the cheapest on that market now; or ``?name=`` one item's."""
+    valuator = Valuator()
+    found = listings.rows(valuator)
+    name = request.args.get("name")
+    return jsonify(currency=valuator.base, on=listings.enabled(), markets=listings.markets(),
+                   listings=[r for r in found if r["name"] == name] if name else found)
+
+
+@bp.post("/listings")
+def add_listing():
+    data = _body()
+    name = catalogue.canonical(_text(data.get("name"), "Item name", 300, required=True))
+    price = _number(data.get("price"), "Price", 0)
+    quantity = _number(data.get("quantity"), "How many", 1, 10_000, integer=True) or 1
+    item_id = _number(data.get("item_id"), "Item", 1, integer=True)
+    url = _text(data.get("url"), "Link", 500)
+    if url and not re.match(r"https?://", url):
+        raise ValueError("A link should start with https://")
+    return jsonify(id=listings.add(name, str(data.get("market") or ""), price or 0, quantity, url, item_id)), 201
+
+
+@bp.put("/listings/<int:listing_id>")
+def update_listing(listing_id: int):
+    data = _body()
+    url = _text(data.get("url"), "Link", 500)
+    if url and not re.match(r"https?://", url):
+        raise ValueError("A link should start with https://")
+    listings.update(listing_id, _number(data.get("price"), "Price", 0),
+                    _number(data.get("quantity"), "How many", 1, 10_000, integer=True), url)
+    return jsonify(id=listing_id)
+
+
+@bp.delete("/listings/<int:listing_id>")
+@undoable("Listing")
+def remove_listing(listing_id: int):
+    listings.remove(listing_id)
+    return jsonify(removed=listing_id)
+
+
+@bp.post("/listings/<int:listing_id>/sold")
+@undoable("Sold")
+def listing_sold(listing_id: int):
+    data = _body()
+    return jsonify(listings.sold(listing_id, _number(data.get("quantity"), "How many", 1, integer=True),
+                                 _number(data.get("price"), "Sold for", 0)))
+
+
+# ---------------------------------------------------------------------------
+# The monthly report, and new versions
+# ---------------------------------------------------------------------------
+@bp.get("/report")
+def monthly_report():
+    """One month (``?month=2026-11``; this month if not given) on one page."""
+    return jsonify(report.month(Valuator(), request.args.get("month") or history.today()[:7]))
+
+
+@bp.get("/report.csv")
+def monthly_report_csv():
+    month = request.args.get("month") or history.today()[:7]
+    data = report.month(Valuator(), month)
+    return Response(report.to_csv(data), mimetype="text/csv", headers={
+        "Content-Disposition": f"attachment; filename=cs2-report-{month}.csv"})
+
+
+@bp.get("/update")
+def update_status():
+    """Is a newer version out? (``?check=1``: ask GitHub now.)"""
+    if request.args.get("check") == "1" and settings.get_all()["check_updates"] and not Config.DEMO:
+        updates.check(force=True)
+    return jsonify(updates.status())
+
+
+@bp.post("/update/install")
+def update_install():
+    """Download the new version, put it in place and restart (the Windows app only; asks first in the page)."""
+    if not updates.status()["can_install"]:
+        raise ValueError("This copy can't update itself - download the new version from the release page.")
+    job = jobs.start("update", "Updating the app", lambda job: updates.install(job))
+    return jsonify(job=job.to_dict()), 202
 
 
 @bp.get("/falls/values")

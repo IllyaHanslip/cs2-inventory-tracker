@@ -2,20 +2,19 @@
 // (Container management lives in containers.js.)
 
 import { renderItemAlerts } from './alerts.js';
+import { renderItemListings } from './listings.js';
 import { api } from './api.js';
+import { initAppearance, showAppearance, smoothly } from './appearance.js';
 import { chartsAvailable, dataTableHtml, renderLineChart, seriesColor } from './charts.js';
 import * as containers from './containers.js';
 import { initDialogs, markClean, protectForm } from './guard.js';
 import { MarketFilter, asideSummary, asideText, bulkText, marketLink, noCashLabel } from './market-filter.js';
-import { enterIn, steady } from './motion.js';
+import { collapseOut, enterIn, steady } from './motion.js';
 import { applySortWithin } from './sortable.js';
 import { doneToast } from './undo.js';
 import { openBulk } from './bulk.js';
 import { watchAct, watchButtonHtml } from './watch-button.js';
-import {
-  NOT_COUNTED_WHY, cashOnly, debounce, deltaHtml, esc, floatText, isStorage, longDate, money, number,
-  relTime, safeUrl, state, thumbHtml, toast,
-} from './util.js';
+import { ACCOUNT_COLOURS, accountColour, cashOnly, dayText, debounce, deltaHtml, esc, floatText, isStorage, longDate, money, NOT_COUNTED_WHY, number, relTime, safeUrl, state, store, thumbHtml, toast } from './util.js';
 
 let app;
 let pendingName = null;   // an item being fetched by name (a newer request replaces it)
@@ -67,7 +66,10 @@ export function init(appRef) {
 
 /** Fill every currency <select> once the list of available rates is known. */
 export function populateCurrencies() {
-  const currencies = state.status.currencies.length ? state.status.currencies : ['USD'];
+  // (the one in use always among them: with no exchange rates in yet, the list may not have it)
+  const base = state.status.settings.base_currency;
+  const known = state.status.currencies.length ? state.status.currencies : ['USD'];
+  const currencies = base && !known.includes(base) ? [base, ...known] : known;
   for (const select of document.querySelectorAll('.currency-select')) {
     const current = select.value;
     select.innerHTML = currencies.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
@@ -113,7 +115,7 @@ export function confirmDialog({ title, message, buttons, quantity = null, select
       <span class="muted">of ${number(quantity.max)}</span>
       <button type="button" class="btn btn-small" id="confirm-all">All</button></span></label>` : '',
     price ? `<label>${esc(price.label)}<input class="input" id="confirm-price" type="number" min="0" step="any"
-      inputmode="decimal" placeholder="${esc(price.placeholder || 'optional')}"></label>` : '',
+      inputmode="decimal" placeholder="${esc(price.placeholder || 'optional')}" value="${price.value ?? ''}"></label>` : '',
   ].join('');
   fields.hidden = !select && !quantity && !price;
   $('#confirm-all')?.addEventListener('click', () => { $('#confirm-qty').value = quantity.max; });
@@ -220,6 +222,10 @@ export async function openItem(item, { purchase = null } = {}) {
     loadItemHistory(item);
   });
   $('#item-table-details').addEventListener('toggle', renderItemTable);
+  $('#item-trades').addEventListener('change', (event) => {
+    store.set('chart:trades', event.target.checked);
+    loadItemHistory(item);
+  });
   $('#item-body').onclick = (event) => {
     const button = event.target.closest('[data-act]');
     if (!button) return;
@@ -228,7 +234,8 @@ export async function openItem(item, { purchase = null } = {}) {
     if (button.dataset.act === 'compare-refresh') loadComparables(item, true);
     if (button.dataset.act === 'use-suggestion') useSuggestion(item, Number(button.dataset.value));
   };
-  await Promise.all([loadItemQuotes(item), loadItemHistory(item), renderItemAlerts($('#item-alerts'), item)]);
+  await Promise.all([loadItemQuotes(item), loadItemHistory(item), renderItemAlerts($('#item-alerts'), item),
+    renderItemListings($('#item-listings'), purchase ? {} : item)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -480,12 +487,15 @@ function itemBodyHtml(item, purchase = null) {
       <div class="chips market-chips" id="item-market-chips" role="group" aria-label="Show these markets"></div>
       <div id="item-sticker-match"></div><div id="item-cheapest"></div><div id="item-quotes" class="muted">Loading…</div></div>
     <div class="panel item-alerts-panel" id="item-alerts"></div>
+    <div class="panel item-listings-panel" id="item-listings" hidden></div>
     ${stickers}
     <div class="panel">
       <div class="card-head"><h4>Price history</h4>
+        <span class="chart-tools"><label class="check small trades-toggle" id="item-trades-toggle" hidden title="Markers on the chart where you bought (▲) and sold (▼), at the price each">
+          <input type="checkbox" id="item-trades"> What I paid and sold for</label>
         <div class="segmented" id="item-ranges" role="group" aria-label="History range">
           ${['7d', '30d', '90d', '1y', 'all'].map((r) => `<button type="button" data-range="${r}">${r === 'all' ? 'All' : r.toUpperCase()}</button>`).join('')}
-        </div></div>
+        </div></span></div>
       <div class="chart-wrap small"><canvas id="item-chart" role="img" aria-label="Price history by market"></canvas>
         <div class="chart-empty" id="item-chart-empty" hidden></div></div>
       <p class="hint chart-note" id="item-chart-note" hidden></p>
@@ -654,7 +664,9 @@ async function loadItemHistory(item) {
     itemHistory = h;
     const manualKeys = h.series.map((s) => s.market).filter((k) => k.startsWith('manual:')).sort();
     const labels = Object.fromEntries(h.series.map((s) => [s.market, s.label]));
+    const trades = tradesShown('item-trades', h.trades);
     itemChart = renderLineChart(itemChart, canvas, {
+      trades,
       labels: h.labels,
       series: h.series.map((s) => ({
         key: s.market,
@@ -676,6 +688,18 @@ async function loadItemHistory(item) {
   } catch (error) {
     toast(error.message, 'error');
   }
+}
+
+/** The "What I paid and sold for" tick-box by a chart: shown when there's something to mark (your
+ *  buys and sells with a price, in the range shown), remembered across items. Returns the trades to
+ *  draw, or null. */
+export function tradesShown(id, trades) {
+  const toggle = document.getElementById(`${id}-toggle`);
+  const box = document.getElementById(id);
+  if (!toggle || !box) return null;
+  toggle.hidden = !trades?.length;
+  box.checked = store.get('chart:trades', true) !== false;
+  return trades?.length && box.checked ? trades : null;
 }
 
 /** The best line and which market led each day, worked out here for the "Values from" switch:
@@ -1061,7 +1085,7 @@ function askRestoreFile(file) {
     upload.append('backup', file, file.name);
     try {
       await api('/backups/restore-file', { method: 'POST', body: upload });
-      toast('Your data is back as it was in that backup. Reloading…', 'ok', 4000);
+      toast('Your data has been restored from that backup. Reloading…', 'ok', 4000);
       setTimeout(() => window.location.reload(), 1200);
     } catch (error) {
       event.target.disabled = false;
@@ -1071,8 +1095,136 @@ function askRestoreFile(file) {
   });
 }
 
+// ---- Steam accounts: added, renamed and removed straight away (removing asks first, and can be undone).
+let accountsData = [];
+
+async function renderAccounts() {
+  const list = $('#account-list');
+  try {
+    accountsData = (await api('/accounts')).accounts || [];
+  } catch {
+    accountsData = (state.status.settings.steam_accounts || []).map((a) => ({ ...a, items: null }));
+  }
+  list.innerHTML = accountsData.length ? accountsData.map((a, i) => `<li data-account="${esc(a.id)}">
+      <span class="account-namebox"><input type="color" class="account-colour" value="${esc(accountColour(a.id, accountsData) || ACCOUNT_COLOURS[i % ACCOUNT_COLOURS.length])}"
+        data-live title="This account's colour - a dot before its name on the inventory tabs" aria-label="Colour for account ${esc(a.id)}">
+      <input class="input account-name" maxlength="40" value="${esc(a.name || '')}" placeholder="Name it (e.g. Main)" data-live
+        aria-label="What you call account ${esc(a.id)}"></span>
+      <span class="account-info"><span class="account-id">${esc(a.id)}</span>
+        <span class="muted small">${a.items === null ? '' : `${number(a.items)} item${a.items === 1 ? '' : 's'}`}${
+          a.synced_at ? ` · read ${esc(relTime(a.synced_at))}` : a.items === null ? '' : ' · not read yet'}</span></span>
+      <button type="button" class="btn btn-small" data-account-remove>Remove…</button></li>`).join('')
+    : '<li class="muted small account-none">No account yet: add yours below (or paste it at the top and press Sync Steam).</li>';
+}
+
+async function accountAction(event) {
+  const row = event.target.closest('li[data-account]');
+  const id = row?.dataset.account;
+  const account = accountsData.find((a) => a.id === id);
+  try {
+    if (event.target.closest('[data-account-remove]')) {
+      row.dataset.was = row.innerHTML;
+      row.classList.add('confirming');
+      const items = account?.items ? ` and its ${number(account.items)} item${account.items === 1 ? '' : 's'}` : '';
+      row.innerHTML = `<span>Remove ${esc(account?.name || id)} from your accounts?</span>
+        <span class="confirm-actions">${items ? `<button type="button" class="btn btn-small btn-danger" data-account-drop="1">Remove it${esc(items)}</button>` : ''}
+          <button type="button" class="btn btn-small${items ? '' : ' btn-danger'}" data-account-drop="0">${items ? 'Keep its items' : 'Remove it'}</button>
+          <button type="button" class="btn btn-small" data-account-cancel>Cancel</button></span>`;
+      row.querySelector('[data-account-cancel]').focus();
+    } else if (event.target.closest('[data-account-cancel]')) {
+      row.innerHTML = row.dataset.was;
+      row.classList.remove('confirming');
+    } else if (event.target.closest('[data-account-drop]')) {
+      const withItems = event.target.closest('[data-account-drop]').dataset.accountDrop === '1';
+      const result = await api(`/accounts/${encodeURIComponent(id)}${withItems ? '?items=1' : ''}`, { method: 'DELETE' });
+      await collapseOut(row);
+      doneToast(withItems ? `Removed ${account?.name || id} and its ${number(result.items)} items.` : `Removed ${account?.name || id} (its items stay).`, result.undo);
+      await renderAccounts();
+      await app.refreshAll();
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/** "You have version 1.5.9" / "Version 1.5.10 is out" under Check for new versions. */
+function renderUpdateState(update) {
+  const el = $('#update-state');
+  if (!el || !update) return;
+  el.textContent = update.newer ? `Version ${update.latest} is out (you have ${update.current}) - see the badge at the top.`
+    : `Once a day, asks GitHub whether a newer version is out (nothing about you is sent). You have version ${update.current}${
+      update.checked_at ? `, the newest (checked ${relTime(update.checked_at)})` : ''}.`;
+}
+
 function setupSettingsForm() {
   const form = $('#settings-form');
+  initAppearance();
+  $('#theme-select').addEventListener('change', async (event) => {
+    smoothly(() => window.cs2Theme?.set(event.target.value));   // straight away (and kept in this browser)
+    try {
+      await api('/settings', { method: 'PUT', body: { theme: event.target.value } });
+      state.status.settings.theme = event.target.value;
+    } catch { /* the live demo keeps it in the browser only */ }
+  });
+  $('#update-check-now').addEventListener('click', async (event) => {
+    event.target.disabled = true;
+    try {
+      const update = await api('/update', { params: { check: 1 } });
+      state.status.update = update;
+      renderUpdateState(update);
+      app.showUpdate?.(update);
+      toast(update.newer ? `Version ${update.latest} is out.` : update.checked_at ? `You have the newest version (${update.current}).`
+        : "Couldn't reach GitHub just now - try again later.", update.newer ? 'info' : 'ok');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      event.target.disabled = false;
+    }
+  });
+  $('#guide-open').addEventListener('click', async () => {
+    $('#settings-dialog').close();
+    (await import('./guide.js')).openGuide({ fromSettings: true });
+  });
+  $('#tour-open').addEventListener('click', async () => {
+    $('#settings-dialog').close();
+    (await import('./tour.js')).startTour({ from: 'settings' });
+  });
+  $('#whats-new-open').addEventListener('click', async () => {
+    $('#settings-dialog').close();
+    (await import('./whats-new.js')).openWhatsNew();
+  });
+  $('#account-list').addEventListener('click', accountAction);
+  $('#account-list').addEventListener('change', async (event) => {
+    if (!event.target.matches('.account-name, .account-colour')) return;
+    const id = event.target.closest('li[data-account]').dataset.account;
+    const body = event.target.matches('.account-colour') ? { colour: event.target.value.toLowerCase() } : { name: event.target.value.trim() };
+    try {
+      await api(`/accounts/${encodeURIComponent(id)}`, { method: 'PUT', body });
+      toast('Saved.', 'ok', 2000);
+      await renderAccounts();
+      await app.loadStatus?.();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  $('#account-add').addEventListener('click', async (event) => {
+    const input = $('#account-new');
+    if (!input.value.trim()) { toast('Paste the SteamID64 or Steam profile URL of the account to add.', 'warn'); return; }
+    event.target.disabled = true;
+    try {
+      await api('/accounts', { method: 'POST', body: { steam_id: input.value.trim(), name: $('#account-new-name').value.trim() } });
+      input.value = '';
+      $('#account-new-name').value = '';
+      await renderAccounts();
+      enterIn($('#account-list li:last-child'));
+      await app.loadStatus?.();
+      toast('Added. Its items come in at the next sync - press Sync Steam at the top to read it now.', 'ok', 7000);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      event.target.disabled = false;
+    }
+  });
   form.elements.fall_all_on.addEventListener('change', () => showFallAllMin(true));
   form.elements.fall_all_every.addEventListener('change', () => showFallAllMin(false));
   form.elements.fall_all_min.addEventListener('input', () => { sliderFromBox(); fallAllCount(); });
@@ -1133,7 +1285,7 @@ function setupSettingsForm() {
       yes.disabled = true;
       try {
         await api('/backups/restore', { method: 'POST', body: { id: yes.dataset.restoreYes } });
-        toast('Your data is back as it was then. Reloading…', 'ok', 4000);
+        toast('Your data has been restored to how it was then. Reloading…', 'ok', 4000);
         setTimeout(() => window.location.reload(), 1200);
       } catch (error) {
         yes.disabled = false;
@@ -1156,7 +1308,6 @@ function setupSettingsForm() {
       sticker_premium_cap: Number(el.sticker_premium_cap.value) / 100,
       sticker_evidence: el.sticker_evidence.checked,
       selling_fees: collectFees(form),
-      steam_id: el.steam_id.value.trim(),
       enabled_markets: [...form.querySelectorAll('input[name="market"]:checked')].map((i) => i.value),
       per_item_order: el.per_item_order.value,
       catch_up_passes: Number(el.catch_up_passes.value),
@@ -1164,13 +1315,17 @@ function setupSettingsForm() {
       notifications: {
         started: el.notify_started.checked, done: el.notify_done.checked, weekly: el.notify_weekly.checked,
         alerts: el.notify_alerts.checked, weekly_day: Number(el.weekly_day.value), quiet: el.quiet.checked,
+        done_min_pct: Number(el.done_min_pct.value),
         quiet_from: el.quiet_from.value || '23:00', quiet_to: el.quiet_to.value || '08:00',
       },
       fall_all: {
         on: el.fall_all_on.checked, pct: Number(el.fall_all_pct.value),
         min: el.fall_all_every.checked ? null : Math.max(0, Number(el.fall_all_min.value) || 0),
       },
+      listings_on: el.listings_on.checked,
+      check_updates: el.check_updates.checked,
     };
+    payload.notifications.listings = el.notify_listings.checked;
     if (el.backups_keep) payload.backups_keep = Number(el.backups_keep.value);
     try {
       const result = await api('/settings', { method: 'PUT', body: payload });
@@ -1189,7 +1344,7 @@ function setupSettingsForm() {
 const dayLabel = (iso) => {
   if (iso === new Date().toLocaleDateString('en-CA')) return 'today';
   const day = new Date(`${iso}T12:00:00`);
-  return Number.isNaN(day.getTime()) ? iso : day.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return Number.isNaN(day.getTime()) ? iso : dayText(iso, { year: false, weekday: true });
 };
 
 /** When a backup is from: "Sat 28 Nov", or "Sun 29 Nov, 15:30" for one made with Back up now. */
@@ -1257,7 +1412,6 @@ export function openSettings() {
   form.elements.sticker_rate_min.value = +(settings.sticker_rate_min * 100).toFixed(2);
   form.elements.sticker_rate_max.value = +(settings.sticker_rate_max * 100).toFixed(2);
   form.elements.sticker_premium_cap.value = +(settings.sticker_premium_cap * 100).toFixed(1);
-  form.elements.steam_id.value = settings.steam_id || '';
   form.elements.sticker_evidence.checked = settings.sticker_evidence !== false;
   form.elements.per_item_order.value = settings.per_item_order || 'oldest';
   form.elements.catch_up_passes.value = String(settings.catch_up_passes ?? 4);
@@ -1267,7 +1421,16 @@ export function openSettings() {
   form.elements.notify_done.checked = notes.done !== false;
   form.elements.notify_weekly.checked = notes.weekly !== false;
   form.elements.notify_alerts.checked = notes.alerts !== false;
-  form.elements.weekly_day.value = String(notes.weekly_day ?? 6);
+  form.elements.notify_listings.checked = notes.listings !== false;
+  form.elements.listings_on.checked = settings.listings_on !== false;
+  form.elements.check_updates.checked = settings.check_updates !== false;
+  $('#update-check-row').hidden = Boolean(state.status.demo);     // (the demo never asks GitHub)
+  $('#theme-select').value = window.cs2Theme?.get() || settings.theme || 'dark';
+  showAppearance();
+  renderUpdateState(state.status.update);
+  renderAccounts();
+  form.elements.weekly_day.value = String(notes.weekly_day ?? 0);
+  form.elements.done_min_pct.value = String(notes.done_min_pct ?? 0);
   form.elements.quiet.checked = Boolean(notes.quiet);
   form.elements.quiet_from.value = notes.quiet_from || '23:00';
   form.elements.quiet_to.value = notes.quiet_to || '08:00';

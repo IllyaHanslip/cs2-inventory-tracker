@@ -114,6 +114,52 @@ def test_a_clear_30_day_low_on_its_own_market(client):
     assert alerts.check() == []                                             # told this week already
 
 
+def test_at_or_under_its_30_day_low_is_marked_even_while_its_alert_waits(client):
+    history_prices(AK, [40.0] * 20, market="csfloat")
+    fresh(AK, "csfloat", 40.0)
+    item_id = watchlist.add(AK)
+    db.execute("UPDATE watchlist SET drop_pct = NULL WHERE id = ?", (item_id,))
+    body = client.get("/api/watchlist").get_json()
+    assert body["items"][0]["low_now"] == "at" and body["margin_pct"] == 2.0   # level with its low
+    fresh(AK, "csfloat", 39.6)                                              # under it, but not clearly (2 %)
+    assert watched(client)[AK]["low_now"] == "under"
+    assert alerts.check() == []                                             # marked - no alert
+    fresh(AK, "csfloat", 40.5)
+    assert watched(client)[AK]["low_now"] is None
+    db.execute("UPDATE watchlist SET use_low = 0 WHERE id = ?", (item_id,))
+    fresh(AK, "csfloat", 30.0)
+    assert watched(client)[AK]["low_now"] == "under"                        # shown with its alert off too
+    assert alerts.check() == []
+
+
+def test_its_30_day_change_and_how_far_above_its_low(client):
+    history_prices(AK, [40.0] * 10 + [36.0] * 10 + [38.0] * 12, market="csfloat")   # 32 days: 40, a dip to 36, then 38
+    fresh(AK, "csfloat", 39.0)
+    watchlist.add(AK)
+    w = watched(client)[AK]
+    assert w["change_30d"] == pytest.approx((39 / 40 - 1) * 100)            # what you'd pay now against 30 days ago
+    assert w["above_low_pct"] == pytest.approx((39 / 36 - 1) * 100)         # ...and against its 30-day low
+    assert w["low_now"] is None
+    csv = client.get("/api/watchlist.csv").get_data(as_text=True).splitlines()
+    assert "30-day change %" in csv[0] and "above 30-day low %" in csv[0]
+    assert client.get("/api/alerts").status_code == 200                   # (the bell leaves the 30-day change out)
+
+
+def test_too_little_history_marks_nothing(client):
+    history_prices(AK, [40.0] * 5, market="csfloat")                        # (a 30-day low needs 14 days)
+    fresh(AK, "csfloat", 30.0)
+    watchlist.add(AK)
+    assert watched(client)[AK]["low_now"] is None
+
+
+def test_where_a_price_is_against_a_high_or_low():
+    assert alerts.against(10.0, 10.0) == "level"
+    assert alerts.against(10.004, 10.0) == "level"                         # (a hair off, from converting currencies)
+    assert alerts.against(10.01, 10.0) == "over" and alerts.against(9.99, 10.0) == "under"
+    assert alerts.against(None, 10.0) is None and alerts.against(5.0, None) is None and alerts.against(5.0, 0) is None
+    assert alerts.margin_pct() == 2.0
+
+
 def test_a_price_you_choose_goes_off_once_until_set_again(client):
     fresh(AK, "csfloat", 40.0)
     item_id = watchlist.add(AK)
@@ -171,6 +217,27 @@ def test_watching_to_sell_isnt_fooled_by_steam_coming_and_going(client):
     assert fired["reasons"] == ["rise"] and fired["market"] == "Steam Market"
 
 
+def test_at_or_over_its_30_day_high_is_marked_on_a_watch_to_sell(client):
+    add(client, "Recoil Case", 1, 1.0)                                      # CSFloat 1.00...
+    history_prices("Recoil Case", [1.0] * 20)                               # ...as on each of the last 20 days
+    alerts.watch("Recoil Case", 25, use_high=True)
+    (w,) = alerts.watches(Valuator())
+    assert w["high_now"] == "at"
+    fresh("Recoil Case", "csfloat", 1.01)                                   # over it, but not clearly (2 %)
+    (w,) = alerts.watches(Valuator())
+    assert w["high_now"] == "over"
+    assert alerts.check() == []                                             # marked - no alert
+    body = client.get("/api/alerts").get_json()
+    assert body["watches"][0]["high_now"] == "over" and body["margin_pct"] == 2.0
+    fresh("Recoil Case", "csfloat", 0.95)
+    (w,) = alerts.watches(Valuator())
+    assert w["high_now"] is None
+    alerts.watch("Recoil Case", 25, use_high=False)                         # its high alert off: still shown
+    fresh("Recoil Case", "csfloat", 1.2)
+    (w,) = alerts.watches(Valuator())
+    assert w["high_now"] == "over" and not w["use_high"]
+
+
 # --------------------------------------------------------------------------- the Sell Planner's marker
 def test_the_sell_planner_marks_items_at_a_30_day_high(client):
     add(client, "Recoil Case", 10, 1.2)                                     # CSFloat 1.20 now...
@@ -195,6 +262,8 @@ def test_the_demo_has_a_watchlist(app, tmp_path, monkeypatch):
     assert items["Sticker | Vitality (Holo) | Paris 2023"]["owned"] == 3
     assert all(w["history_days"] >= 14 for w in items.values())
     assert date.fromisoformat(items[AK]["added_at"][:10]) < date.today()
+    assert items["Gallery Case"]["change_pct"] == pytest.approx(100 / 1.04 - 100)          # moved, not enough to go off
+    assert items["★ Sport Gloves | Vice (Field-Tested)"]["change_pct"] > 0 and not items["Gallery Case"]["fired_at"]
 
 
 def test_a_watch_keeps_its_starting_value_right_when_you_change_currency(client):
@@ -218,3 +287,29 @@ def test_a_note_on_a_watched_item(client):
     client.put(f"/api/watchlist/{item_id}", json={"note": ""}, headers=HEADERS)
     assert watched(client)[AK]["note"] is None
     assert client.put("/api/watchlist/999", json={"note": "hi"}, headers=HEADERS).status_code == 400
+
+
+def test_saving_its_alerts_doesnt_turn_a_price_alert_on_again_by_itself(client):
+    fresh(AK, "csfloat", 40.0)
+    item_id = watchlist.add(AK)
+    db.execute("UPDATE watchlist SET target = 38.33333, drop_pct = NULL, use_low = 0 WHERE id = ?", (item_id,))
+    fresh(AK, "csfloat", 37.0)
+    assert alerts.check()[0]["reasons"] == ["target"]
+
+    def saved():
+        return db.query_one("SELECT target, currency, target_fired_at FROM watchlist WHERE id = ?", (item_id,))
+
+    # The form sends the price back as it showed it (to 4 places): changing the drop % alone keeps the alert gone off.
+    shown = round(watched(client)[AK]["target"], 4)
+    client.put(f"/api/watchlist/{item_id}", json={"drop_pct": 20, "use_low": False, "target": shown}, headers=HEADERS)
+    assert saved()["target"] == 38.33333 and saved()["target_fired_at"]
+    assert alerts.check() == []
+    # In another currency now, the same: the price shown in euros, sent back, isn't a new price.
+    client.put("/api/settings", json={"base_currency": "EUR"}, headers=HEADERS)
+    shown = round(watched(client)[AK]["target"], 4)
+    assert shown != pytest.approx(38.33333)
+    client.put(f"/api/watchlist/{item_id}", json={"drop_pct": 15, "use_low": False, "target": shown}, headers=HEADERS)
+    assert (saved()["target"], saved()["currency"]) == (38.33333, "USD") and saved()["target_fired_at"]
+    # A real change is a new price, and turns it on again.
+    client.put(f"/api/watchlist/{item_id}", json={"drop_pct": 15, "use_low": False, "target": round(shown + 1, 2)}, headers=HEADERS)
+    assert saved()["currency"] == "EUR" and saved()["target_fired_at"] is None

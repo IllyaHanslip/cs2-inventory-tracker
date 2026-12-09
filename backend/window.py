@@ -180,12 +180,17 @@ class AppWindow:
         if self.state.get("error"):
             self.status.configure(text=f"Couldn't start: {self.state['error']}", fg=COLORS["error"])
             return
+        from .updates import RESTART
+
+        if RESTART.is_set():                 # a new version is in place and starting: this one closes
+            self.root.destroy()
+            return
         if self.state.get("ready"):
             try:
                 self.status.configure(text=status_line())
             except Exception:  # noqa: BLE001 - a status line must never break the window
                 log.exception("Couldn't read the app's status")
-        self.root.after(2000 if self.state.get("ready") else 300, self.tick)
+        self.root.after(1000 if self.state.get("ready") else 300, self.tick)
 
     def open_dashboard(self) -> None:
         if self.state.get("ready"):
@@ -193,9 +198,13 @@ class AppWindow:
 
     def close(self) -> None:
         if self.state.get("ready") and jobs.busy():
+            from .autoupdate import hand_off
+
             job = jobs.status() or {}
-            if not self.messagebox.askyesno(TITLE, f"{job.get('label', 'An update')} is still running. Stop the app anyway?",
-                                            parent=self.root):
+            # With updates while the app is closed switched on, today's update simply finishes in the
+            # background; otherwise closing would stop it partway, so ask first.
+            if not hand_off(job) and not self.messagebox.askyesno(
+                    TITLE, f"{job.get('label', 'An update')} is still running. Stop the app anyway?", parent=self.root):
                 return
         self.root.destroy()
 

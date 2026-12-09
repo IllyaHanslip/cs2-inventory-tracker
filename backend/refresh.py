@@ -244,17 +244,21 @@ def _oldest_checked_first(market: str, names: list[str]) -> list[str]:
 
 
 def local_time(when: datetime, now: datetime | None = None) -> str:
-    """A time in words with its day: '17:28 today', '17:28 tomorrow', '17:28 on Saturday', '17:28 on 3 Dec'."""
-    local = when.astimezone()
-    days = (local.date() - (now or datetime.now(timezone.utc)).astimezone().date()).days
-    clock = local.strftime("%H:%M")
+    """A time in words with its day: '17:28 today', '17:28 tomorrow', '17:28 on Saturday', '17:28 on 3 Dec' -
+    in the time zone, clock, and date style chosen in Settings > Appearance."""
+    from . import timefmt
+
+    chosen = timefmt.look()
+    local = timefmt.local(when, chosen)
+    days = (local.date() - timefmt.local(now or datetime.now(timezone.utc), chosen).date()).days
+    clock = timefmt.clock(when, chosen)
     if days <= 0:
         return f"{clock} today"
     if days == 1:
         return f"{clock} tomorrow"
     if days < 7:
         return f"{clock} on {local.strftime('%A')}"
-    return f"{clock} on {local.day} {local.strftime('%b')}"
+    return f"{clock} on {timefmt.day(when, chosen)}"
 
 
 def _note_attempt(market: str) -> None:

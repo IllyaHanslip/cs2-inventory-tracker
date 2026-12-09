@@ -2,9 +2,150 @@
 It starts the app and opens the dashboard in your browser. Keep its window open while you use it;
 close the window to stop.
 
-### What's new in v1.5.8
+### What's new in v1.5.9
 
-- **24 hours, 7 days and 30 days**: the change columns are now 24h, 7d and 30d (the 7-week one, blank until the app
+- **The app updates itself (from this version on)**: once a day it asks GitHub whether a newer version is out; when
+  one is, a badge at the top says so - click it for what's new. **Download and restart** asks first ("Download the
+  new version and restart the app?"), backs your data up, downloads it, checks it's exactly the file GitHub
+  published (its size and SHA-256 checksum), and restarts with it. If anything isn't right, nothing changes. Switch
+  the check off in Settings. (This version itself still has to be downloaded by hand: the one you have now can't
+  update itself yet.)
+- **Themes**: Settings > Appearance - Dark (as before), Light, Match Windows (follows Windows' light or dark mode, and
+  switches when it does), OLED black, Dim slate, Midnight blue, Warm light, and High contrast. Charts have colours
+  picked for light and dark, buttons and boxes have a clear edge in every theme, and switching crossfades.
+- **Your own look**: an accent colour (swatches or any colour - made readable on every theme, with dark or light text
+  on its buttons to suit; the portfolio, Profit & Loss, and report charts take it too), a background tint (it
+  remembers the colour you had after None), a background pattern (dots, grid, diagonal lines, hexagons, carbon) or
+  your own picture (PNG, JPEG, or WebP up to 8 MB, kept on your PC, with an opacity slider; click the spot on it that
+  matters most, and however the window's shaped, that part stays in view - zoom in round it, up to 300 %, to show
+  less of the picture), square or extra-round corners,
+  cards with shadows instead of borders, compact spacing, and colour-blind friendly rises and falls (blue and orange,
+  with the ▲ ▼ as before). **Animations**: full, reduced (nothing slides or glides, but colours and fades still
+  change smoothly), or off - starting as Windows' own "animation effects" setting. **Copy code** shares your look;
+  paste someone's code to use theirs.
+- **See-through bars**: the top bar, the tabs, and what's outside the tabs have no background of their own, so your
+  picture or pattern runs behind them (the page scrolls under them, not through them). Over a picture or a pattern,
+  text straight on the background - "Values from", the status line, the tabs' names, headings - gets a crisp outline
+  in the theme's background colour, drawn round the letters rather than blurred over them, so it reads on anything
+  without looking fuzzy (**Text outline**: soft, a thin sharp edge; medium and strong, thicker ones with a little
+  glow; or off - each measured in the text's own size, so small print gets a finer edge than a heading); text on
+  tiles, cards, and buttons doesn't need one. Text keeps a clear gap from the page's edges and the hide bars. The
+  page's gap under the top bar stays put as you scroll: what's outside the tabs no longer jumps up into it.
+- **Customise layout**: press the layout button in the top bar (or L). Every section, the tiles, the status line, and
+  "Values from" get a bar to drag them by. Inside a tab, they sit on a 12-column grid: make one a quarter, a third,
+  half, two thirds, three quarters, or the full width (drag its right edge - it snaps to the columns, shown while you
+  drag - or pick from its list), give a chart a small, medium, or large height, or make one two rows tall so two
+  others stack beside it. **Hide for now** folds a section into a slim bar with Show (and the page stays where it
+  is); remove anything and it waits in the editor's bar, to drag back in (or click to add). The tiles and the tabs
+  move and come off the same way, and the number keys follow your tabs' order. Things light up as you point at
+  them, glide as they move, and pop in and out; **Undo** (or Ctrl+Z) takes back a change while you edit, and Reset
+  layout puts everything back. Outside the editor, pointing at a section shows a small − at its corner to hide it
+  for now.
+- **Inside a tab, or outside the tabs**: what's outside the tabs - at the top, down the left or right, or at the
+  bottom - shows on every tab. A side sits beside the tabs and everything in them, pushing the rest over (the page
+  grows to make room), stays on screen as you scroll, and drags to narrow, medium, or wide by its inner edge. The top
+  and the bottom (up to a third of the window, scrolling inside if there's more) come and go: they're there at the
+  top and the bottom of the page, and partway down they tuck away to a slim strip. The wheel over the top or the bottom
+  scrolls what's in it, and once that's at its end, goes on to scroll the page. Each area has a **hide bar** along
+  its inner edge - a side's from just under the top bar to the window's bottom, however much is in it; the top's and
+  the bottom's the length of the tabs: just a faint double arrow until you point at it, when the whole bar shows
+  (with its key); click anywhere along it. The bars are thick enough to hit easily, and their arrows stand out past
+  their edges. Partway down the page, the top's or the bottom's bar brings it back to stay on
+  screen as you scroll until you hide it again - or just point at it, and it comes out for a moment. **Hide an area**
+  with its bar: a side slides into the edge of the screen and the page widens to fill the space, smoothly - the
+  charts and tables beside it wait while it moves and redraw once, with a soft fade, at the end (the page does far
+  less work as a side moves, so it stays smooth even on Total Portfolio); a top or bottom slides away until the next
+  time you reach the top or the bottom of the page. The arrows turn round, and clicking it again brings it back
+  (even mid-way, when it turns straight round). Point at a hidden side's bar for a moment and it slides out over the
+  page while you use it; click its bar then to keep it (**Show what's hidden when pointed at**, in Settings >
+  Appearance: Quick, Normal, or Off, for a click only). Hidden sides stay hidden next time. **Hide the sides by
+  themselves** (Settings > Appearance): in a window narrower than 1280, 1440, or 1600 px, the sides fold away on
+  their own, and come back once it's wider; click a side's bar to keep it out meanwhile. **Hide the top and bottom
+  by themselves** does the same for a window shorter than 700, 800, or 900 px. Point at a hidden top's or bottom's
+  bar and it comes out as a drawer over the page, like a side (the page doesn't move); press and hold any bar with
+  the mouse for a quick look - hidden (or shown) while you hold it, back as you let go. **Shift+←** and **Shift+→**
+  hide or show the sides, **Shift+↑** and **Shift+↓** the top and the bottom, and **O** everything outside the tabs at
+  once ([ and ] still change tabs) - or hold one down for just a look: it goes back as you let go. Hold **H** to
+  glance at the recent messages the same way. What's
+  inside a tab shows only on the tabs you put it in: any section can go in any tab, or in several, each with its
+  own width there. Put the status line above the tiles, the tiles down the left, Biggest movers in view on every
+  tab, or Portfolio mix in Profit & Loss too. The editor's bar lists what's not on the tab you're on (and other
+  tabs' sections, under a "From other tabs" button with a count) to drag in. Holding a section over the tabs or the
+  editor's bar scrolls the page up, and near the bottom of the window scrolls it down - easing up to speed and
+  evenly (even right at the window's edge, where the browser joins in), faster the closer to the edge, and for as
+  long as you hold it there, so it can go anywhere down the page; the section waits for the page to stop before it
+  moves into place. Held near the top or the bottom of a side with more in it than fits, the side scrolls instead. A
+  full-width section taken over two halves side by side goes above or below the pair as a whole (by which half of
+  the row it's over), never between them.
+- **A tidier editor**: the button at the end of the editor's bar folds it to its top line (with a count of the
+  sections waiting to be added back; it stays folded next time; on a short window it starts folded), and it folds by
+  itself while you drag a section, so the page has the room. A section too narrow for all its controls on one line
+  keeps its name, ↑, ↓, and ⋯ - the rest open from ⋯ as a little menu. While customising, a side with nothing in it keeps a strip at the edge of the page, and the
+  "down the left/right on every tab" drop zones sit there - beside the page, not over it.
+- **Tabs of your own**: "+ New tab" while customising makes one - empty, a copy of the tab you're on, or an Overview
+  (the total chart, Biggest movers, and the watchlist) - up to 8, each with its own sections, widths, and heights.
+  Double-click one (or press F2) to rename it; delete it with its ×, and Undo brings it back. The same menu adds
+  back any of the app's tabs you've removed, whole, with all its sections, just as it is by default. The tabs share
+  the whole row; when it's full they come closer together first, and only then do the longest names shorten with
+  "..." (point at one for the full name), down to about five letters. Past that, the last tabs go into **More ▾** at
+  the end of the row - never the one you're on; pick one there (or press its number) and it comes into the row.
+  Pointing at More ▾ opens it (as soon as a hidden side would come out). While customising, drag a tab onto More ▾
+  to keep it there even with room to spare (dimmed in the row until you're done; drag it back among the tabs to
+  undo, or Alt+↓ and Alt+↑), and **pin** a tab (beside its ×, or Alt+P) so it's never moved into More.
+- **The messages, anywhere along an edge**: while customising, drag the messages button along any edge of the
+  window (or move it with the arrow keys); it stays there, and pop-ups and the list of recent messages open from it
+  towards the middle. Pop-ups while a window's open (Settings, say) show in the same place, not over its buttons.
+- **One message when you're done**: moving things no longer raises a message each time; Done says "Layout saved."
+  (if anything changed), and switching to a saved layout names it. While customising, the rest of the page waits:
+  + New container, adding items, and exporting say to finish first.
+- **Templates**: two rows of ready-made layouts, each shown as a small picture of your page. One for the inside of
+  each tab - Classic, Chart focus (a big chart with Biggest movers and Portfolio mix stacked beside it), Side by
+  side, Items first, Trader, and more, different for each tab. One for outside the tabs, the same on every tab -
+  Top (the default), Sidebar left, Sidebar right, All at the side, and Bottom bar. Pick one and change what you
+  like; **Back to** puts the template back.
+- **Saved layouts**: the ▾ beside the layout button keeps up to 10 layouts by name ("Daily check", "Selling
+  day"). Switch from its menu, or press Shift+L for the next. **Copy code** shares a layout; paste a code to use it.
+- **Pick out a line on a chart**: point at any line in an item's price chart (or its name above it) and the others
+  fade back, its price comes first in the pop-up, and the best line's stripes run along it while you do.
+- **Hide amounts**: the eye at the top (or P) shows every amount as dots, for a screenshot or a shared screen.
+- **Numbers and names your way**: always 2 decimals (or more under 1, as before), big amounts written short ($12.3K),
+  and short wear names in the lists - AK-47 | Redline (FT).
+- **Dates, clock, and time zone**: dates written as you like (7 Dec 2026, Dec 7, 2026, 07/12/2026, 12/07/2026, or
+  2026-12-07), a 12- or 24-hour clock, and the time zone times are shown in - your PC's unless you pick another (the
+  daily update still runs by the PC's clock). Charts, lists, pop-ups, and the app's own messages all follow them.
+- **The weekly summary comes on Mondays** by default, covering the week before (or on the day you choose in Settings).
+- **A colour for each Steam account**: pick it in Settings; it shows as a dot on the account's chip and its items.
+- **"When it's done" only after a real move**: the notification after an automatic update can come every time (as
+  before) or only when your total moved at least 1, 2, 5, or 10 % since the day before.
+- **Several Steam accounts**: add each one in Settings with a name ("Main", "Trade-up alt"). Sync Steam reads them
+  all; the Public Inventory tab shows them together or one at a time, with each item saying whose it is. An item
+  you move from one of your accounts to another is recognised as a move, not counted as sold and bought again.
+  Removing an account asks whether to remove its items too, with an Undo.
+- **Listed for sale**: note what you've listed and where (an item's details > "I've listed it for sale"). The Sell
+  Planner lists them, and you're told when someone lists the item cheaper on that market ("Undercut", from prices
+  the app fetches anyway) or when a listing has been up a week. **Sold…** records the sale in Profit & Loss with an
+  Undo; **New price…** changes your price. The app never sees your listings itself - that would need your login,
+  which it never asks for. Switch the feature off in Settings if you don't sell on markets.
+- **Monthly report**: Profit & Loss > Monthly report puts a month on one page - your value at the start and end, the
+  change from price moves alone (items added or removed don't count), what you bought and sold, the five items that
+  rose and fell most, and the alerts that went off. Pick any month; download it as a CSV or print / save it as a PDF.
+- **What you paid and sold for, on price charts**: purchases (▲) and sales (▽) you recorded with a price show on an
+  item's chart (and a watched item's), on the day and at that price; point at one for the details. Untick "What I
+  paid and sold for" above the chart to hide them (remembered).
+- **A setup guide**: the first time you open the app, a short guide sets up the look, currency, Steam account,
+  markets, updating while the app is closed, and notifications - with Back, Skip this step, and Skip the guide.
+  Open it again any time from Settings > Setup guide.
+- **Closing the app mid-update**: with "Update while the app is closed" switched on, closing the app while its daily
+  update is running lets the update finish in the background (a notification says so) instead of stopping it.
+  Switched off, the app asks first, as before.
+- **Quicker to open and to use**: when the app opens (and on Refresh), the tab you're on loads first and the others
+  follow; Settings opens sooner; and scrolling a page with areas outside the tabs does less work.
+- **Tidier windows**: the "Esc" key hint no longer sits on top of a button beside it (Settings' Setup guide, the
+  report's month), and buttons in a listing's or an account's row line up.
+
+### v1.5.8
+
+- **24 hours, 7 days, and 30 days**: the change columns are now 24h, 7d, and 30d (the 7-week one, blank until the app
   had 7 weeks of prices, is gone); Biggest movers switches between the three, and the top tile shows 30 days (and 7).
 - **Update while the app is closed - a switch in Settings**: no PowerShell needed. Switch it on and choose the time
   it starts; it sets up the same Windows task the script does (for your account only), and switching it off removes
@@ -19,7 +160,7 @@ close the window to stop.
 - **Export the Watchlist**: Export CSV on the Watchlist saves it, with prices and notes, as a spreadsheet that "Add
   several" reads straight back in (notes included).
 - **Watch for a fall**: in an item's details, "Watch for a fall" tells you - in the dashboard and with a Windows
-  notification - if one would bring in 15 % (or 5, 10, 20 or 25 %) less than the best it reaches while you watch.
+  notification - if one would bring in 15 % (or 5, 10, 20, or 25 %) less than the best it reaches while you watch.
   The best is followed day by day, so a rise that's slipping away is caught as well as a plain fall; after it goes
   off, the next fall is measured from there. The bell lists them under "Watching for a fall".
 - **Back up now, Download, and Restore from a file**: Settings > Your data (now a section of its own) makes a backup
@@ -47,9 +188,9 @@ close the window to stop.
   checked first: names the app doesn't know are left unticked with the closest matches to pick from. On the
   Watchlist tab, and in Add item for your inventory (into a storage unit if you choose). Undo takes the lot back.
 - **More choices in Settings**: which items CSFloat gets to first when it can't get to all of them (the oldest
-  prices, your own items, or your watchlist); how many CSFloat catch-up passes a day (4, 2 or none); after how many
-  days a price stops counting (2, 3, 5 or 7); which Windows notifications you get (update started, update done,
-  the weekly summary and its day, price alerts) and quiet hours; and how many daily backups to keep (7, 14 or 30).
+  prices, your own items, or your watchlist); how many CSFloat catch-up passes a day (4, 2, or none); after how many
+  days a price stops counting (2, 3, 5, or 7); which Windows notifications you get (update started, update done,
+  the weekly summary and its day, price alerts), and quiet hours; and how many daily backups to keep (7, 14, or 30).
 - **The weekly summary mentions your watchlist**: how many watched items are at their lowest for 30 days, and the
   one that fell most that week.
 - **Saving Settings no longer starts a price refresh** each time - only when you switch a market (or sticker
@@ -57,7 +198,7 @@ close the window to stop.
 - **The Watchlist**: a new tab (7) for items you'd like to buy - ones you don't own yet, or more of something you
   do. Find any CS2 item by name and it's priced on every market like your own items, with its price history building
   up day by day. Each row shows what you'd pay (the cheapest listing on the markets you pick), how that's moved since
-  you added it, and its 30-day range; click one for every market's price, a buying-price chart and its alerts. Remove
+  you added it, and its 30-day range; click one for every market's price, a buying-price chart, and its alerts. Remove
   one with × (Undo, or Ctrl+Z, puts it back).
 - **Told when it's a good time to buy**: when what you'd pay drops 10 % since you added it (or 5-25 %), hits its
   lowest for 30 days, or reaches a price you set - in the dashboard and with a Windows notification, and listed under
@@ -69,7 +210,7 @@ close the window to stop.
 - **A "30-day high" marker in the Sell Planner**: items whose best selling price is higher than on any of the last
   30 days are marked, so the good moments to sell stand out.
 - **Watch items to sell**: in an item's details, "Watch to sell" tells you - in the dashboard and with a Windows
-  notification - when one would bring in 10 % more than when you started watching (or 5, 15, 20 or 25 %; each
+  notification - when one would bring in 10 % more than when you started watching (or 5, 15, 20, or 25 %; each
   time it goes off, the next rise is measured from there), or when it's at its highest for 30 days (once there are
   two weeks of prices to compare with, and at most once a week). The bell lists every item you're watching,
   how far it has come and what it's waiting for.
@@ -139,12 +280,12 @@ close the window to stop.
 ### v1.5.5
 
 - **The Sell Planner keeps some of each item for later**: "Keep for later" (next to "Undercut by") holds back part
-  of every item in case its price goes up - half of each by default, or nothing, a quarter or three quarters. The
+  of every item in case its price goes up - half of each by default, or nothing, a quarter, or three quarters. The
   plan sells the rest of every item first, so the amount is spread over more of them (say 30 of your 60 Fracture
   Cases and 20 of 40 Dreams & Nightmares rather than all of one), and only sells what's held back if the amount
   can't be reached otherwise. A single item can't be split, so it's held back too. Each row says how many you keep.
 - **Kept items, in one place**: the items you've pressed Keep on (so the plan never sells them) are listed under
-  "Kept items" above the plan, with a count - most recently kept first, how many, where they're stored and what
+  "Kept items" above the plan, with a count - most recently kept first, how many, where they're stored, and what
   they'd fetch. Unkeep brings one back, Unkeep all brings back the lot, and the message after pressing Keep has
   an Undo (Ctrl+Z works too). Before, the only way back was one link at the bottom that restored everything.
 
@@ -189,7 +330,7 @@ close the window to stop.
   (prices updated 5 minutes ago, or a refresh's progress) and has **Open dashboard** and **Stop** buttons.
   Closing it stops the app, as before. The scheduled background update no longer flashes a window up either.
 - **Choose what the Sell Planner sells**: filters above the slider, the same as your inventory's - search,
-  kinds of item, Filter by event, collection, type, weapon, rarity, wear or container, and stored items - plus
+  kinds of item, Filter by event, collection, type, weapon, rarity, wear, or container, and stored items - plus
   the markets to sell on. Markets you can't withdraw money from (Steam, BUFF163) are listed too, switched on
   with their own tick box (replacing "Count Steam Wallet sales").
 - **The slider shows what your filters can raise**: it always runs to everything you could sell on the
@@ -203,7 +344,12 @@ close the window to stop.
   showing twice; they slide away when they go.
 - **Recent messages**: the button in the bottom corner (or press H) lists every message from the last day,
   newest first, with how long ago each came ("25 seconds ago", "3 hours ago"). Its count shows warnings you
-  haven't seen yet. Messages are kept for 24 hours in your browser.
+  haven't seen yet. Messages are kept for 24 hours in your browser. **Messages that pop up** (Settings >
+  Appearance): All, Important only (warnings, errors, and ones with a button, such as Undo), or None, just a count -
+  the rest only add to the number on the button (in the warning colour if one's a warning or an error), and every
+  message is still in the list.
+- **A shorter status line**: things that happened at the same time are said once ("Prices and snapshot updated
+  3 hours ago (daily from 12:00 pm)"), so it fits on one line.
 - **Changes from Steam syncs slide away** when you confirm or dismiss them - one at a time or with "Confirm all
   as set" - or when a later sync settles them; new ones drop in, and the yellow box folds away once the last
   one goes (and comes back the same way after Undo). Counts on the Containers tab and the price-alerts bell
@@ -220,15 +366,15 @@ close the window to stop.
   its cells are tighter, so it no longer scrolls sideways (on a phone-sized window it still can).
 - **← [ and ] →** at the ends of the tabs: arrows show which way each goes (click them, or press [ or ]).
 - **The Sell Planner undercuts for you**: it now assumes you list each copy a little under the market's price
-  so yours sell first - 2% by default, or choose none, 1, 3, 5 or 10% ("Undercut by"), always at least 1p/1c
+  so yours sell first - 2% by default, or choose none, 1, 3, 5, or 10% ("Undercut by"), always at least 1p/1c
   under - and works out fees and what you raise from that lower price. The listing guide says what to list
   each item at as well as what you get.
 
 ### v1.5.2
 
 - **Cases & capsules apart from storage units**: they're now separate categories ("Cases & Capsules" and
-  "Storage Units") in the filters, counts and the Category column.
-- **Details open instantly** from Biggest movers, Market Comparison, the Sell Planner and price alerts,
+  "Storage Units") in the filters, counts, and the Category column.
+- **Details open instantly** from Biggest movers, Market Comparison, the Sell Planner, and price alerts,
   even when the item is hidden by a filter (the window shows straight away and fills in).
 - **Every window opens at the top**, not where the last one was scrolled to.
 - **Hovering a column header lights the whole column** (tabbing to it with the keyboard too).
@@ -236,11 +382,11 @@ close the window to stop.
   for them is kept, so nothing moves when they appear); hovering a table's first or last header can no
   longer make it scroll sideways.
 - **Profit & Loss entries open their details**: a purchase of something you still have opens its full
-  details with what you paid, what it's worth now and the difference shown first; a sale (or a purchase
-  of something you no longer have) shows the deal itself - prices, profit and your history with that
+  details with what you paid, what it's worth now, and the difference shown first; a sale (or a purchase
+  of something you no longer have) shows the deal itself - prices, profit, and your history with that
   item - without market data. Best / worst sales open too.
 - **Scrolling lists never get stuck**: keep turning the mouse wheel over Biggest movers, the Containers
-  tab's changes, the Profit & Loss list or a data table, and the list scrolls all the way to its top or
+  tab's changes, the Profit & Loss list, or a data table, and the list scrolls all the way to its top or
   bottom, rests there for a moment, then - if you're still turning - the page carries on, with no need
   to stop or move the mouse first. Stop at the end and the page stays put; scroll again and it moves
   straight away. Lists inside a window carry on into the window, never the page behind it, and
@@ -250,12 +396,12 @@ close the window to stop.
   page scroll sideways; it's shortened with "…" instead.
 - **The page behind a window stays still**: scrolling past the top or bottom of a window (or over the
   dimmed background) no longer scrolls the page underneath.
-- Clicking filters, the Market Comparison list choice or the planner amount quickly can no longer show
+- Clicking filters, the Market Comparison list choice, or the planner amount quickly can no longer show
   an older answer over the newer one; switching items quickly can't draw the last item's price history.
 
 ### v1.5.1
 
-- **Tables fit the window**: a container's contents (and the inventory, Market Comparison and item
+- **Tables fit the window**: a container's contents (and the inventory, Market Comparison, and item
   details) no longer need sideways scrolling - long notes and market names wrap instead, and cells
   tighten up in narrower windows. If a window is too narrow for a table anyway, its sideways scrollbar
   stays pinned to the bottom of the window, so you don't have to scroll down to the end to reach it.
@@ -270,7 +416,7 @@ close the window to stop.
 
 - **Values from: All markets / Cash-out markets only.** A switch above the figures (or press W). Steam
   often pays most, but into your Steam Wallet, which can't be withdrawn. With "Cash-out markets only",
-  every value, total, chart, 24h / 7-week change, mover and price alert counts only markets you can
+  every value, total, chart, 24h / 7-week change, mover, and price alert counts only markets you can
   withdraw money from. Steam is still shown: in an item's details it's listed last (marked ⤓) and its
   price line is greyed; in the tables it's greyed with "not counted". Items only Steam has a price for
   are left out of totals. The tiles always show the other figure too. It starts on "All markets".
@@ -320,7 +466,7 @@ close the window to stop.
 ### v1.2.2
 
 - **Links to every market**: Waxpeer and Market.CSGO prices now link straight to the item's page there,
-  like Steam, Skinport and CSFloat (prices saved earlier get their links too). In "Best 3 to sell" and the
+  like Steam, Skinport, and CSFloat (prices saved earlier get their links too). In "Best 3 to sell" and the
   Sell Planner, each market's name opens the item on that market.
 - Manual quotes can have a link to the listing you saw.
 
@@ -367,7 +513,7 @@ close the window to stop.
   went from 63 to 79: put them in it?"). Review them on the Containers tab and confirm one by one or
   all at once; items that left while no unit grew are flagged as sold or traded. Each storage unit's
   card shows whether its list matches Steam's count. Your notes and prices on an item travel with it.
-- **"+ From an event…"** in a container: pick a tournament, narrow it to stickers, slabs or capsules
+- **"+ From an event…"** in a container: pick a tournament, narrow it to stickers, slabs, or capsules
   and Gold, Holo…, and type how many you have of each. They go onto the container's list by their
   exact names for you to check before adding.
 
@@ -381,24 +527,24 @@ close the window to stop.
 
 - The value above each chart and the chart's last point are now always the same number, even
   just after you add or remove items.
-- The % changes (24h, 7 weeks and each chart range) count price moves only: filling a storage unit
+- The % changes (24h, 7 weeks, and each chart range) count price moves only: filling a storage unit
   or adding 50 capsules no longer shows up as a gain.
 - "Portfolio mix over time" now ends exactly at today's split, including custom prices, applied
   stickers and big stacks.
 - The Public inventory's saved daily value now matches what the Public tab shows when a stack is
   split between Steam and a storage unit.
-- Only storage units have an "Open" button: cases, capsules and souvenir packages no longer do,
+- Only storage units have an "Open" button: cases, capsules, and souvenir packages no longer do,
   and identical cases stack again.
 
 ### Good to know
 
 - Your data and settings are kept in `%LOCALAPPDATA%\CS2 Inventory Intelligence` (put an optional
   `.env` file there, e.g. for a CSFloat API key - see the README). Updating is just downloading the
-  new file: your data stays where it is.
+  new file - or, from v1.5.9 on, pressing **Download and restart** in the app: your data stays where it is.
 - Windows may say *"Windows protected your PC"* because the app isn't code-signed: click
   **More info → Run anyway**. The file is built automatically by GitHub Actions from this
   release's source code (see the "Windows app" workflow).
-- Background daily updates: run `scripts\install-daily-update.ps1 -Exe "<path to the .exe>"`
-  from the source code (see the README).
+- Background daily updates: switch on **Update while the app is closed** in Settings (or run
+  `scripts\install-daily-update.ps1 -Exe "<path to the .exe>"` from the source code - see the README).
 
 Try it first without installing anything: [live demo](https://illyahanslip.github.io/cs2-inventory-tracker/).

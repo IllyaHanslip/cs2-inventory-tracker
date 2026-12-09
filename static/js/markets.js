@@ -9,15 +9,14 @@ import * as dialogs from './dialogs.js';
 import { MarketFilter, asideText, noCashLabel } from './market-filter.js';
 import { steady } from './motion.js';
 import { applySort } from './sortable.js';
-import {
-  NOT_COUNTED_WHY, cashOnly, debounce, esc, longDate, money, number, relTime, safeUrl, state, store, thumbHtml, toast,
-} from './util.js';
+import { cashOnly, debounce, esc, longDate, money, NOT_COUNTED_WHY, number, relTime, safeUrl, shortName, state, store, thumbHtml, tileHtml, toast } from './util.js';
 
 const MEDALS = ['Gold', 'Silver', 'Bronze'];
 
 export class MarketsView {
   constructor(root, app) {
     this.root = root;
+    this.tableCard = root.querySelector('.table-card');   // (found now: Customise layout may show it outside the tab)
     this.app = app;
     this.data = null;
     this.loaded = false;
@@ -78,7 +77,7 @@ export class MarketsView {
   }
 
   async reload() {
-    const card = this.root.querySelector('.table-card');
+    const card = this.tableCard;
     const ask = (this.ask = (this.ask || 0) + 1);   // only the newest answer is shown
     card.classList.add('is-loading');
     try {
@@ -202,7 +201,7 @@ export class MarketsView {
       }
       return `<tr class="row" data-i="${index}" data-name="${esc(row.market_hash_name)}" tabindex="0" title="Show details">
         <td>${thumbHtml(row)}</td>
-        <td data-v="${esc(row.market_hash_name)}"><div class="item-name">${esc(row.market_hash_name)}</div></td>
+        <td data-v="${esc(row.market_hash_name)}"><div class="item-name">${esc(shortName(row.market_hash_name))}</div></td>
         <td class="num" data-v="${row.quantity}">${number(row.quantity)}</td>${cells}
         <td class="num" data-v="${row.spread ?? ''}">${spread}</td>${last}</tr>`;
     }).join('');
@@ -223,16 +222,22 @@ export class MarketsView {
     const counts = {};
     for (const r of rows) if (r.count > 1) counts[r.top[0].label] = (counts[r.top[0].label] || 0) + 1;
     const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-    const tile = (label, value, foot) => `<div class="stat"><div class="stat-label">${esc(label)}</div>
-      <div class="stat-value">${value}</div><div class="stat-foot">${foot}</div></div>`;
+    const tile = (label, value, foot, about) => tileHtml(label, value, foot, { about });
+    const pricedTile = tile('Items priced', `${number(priced.length)} / ${number(rows.length)}`, 'on the selected markets',
+      'How many of the items compared have a price on at least one of the selected markets.');
+    const twoPlus = 'Only items priced on two or more of the selected markets count.';
     if (this.mode === 'sell') {
       const total = rows.reduce((sum, r) => sum + (r.payout || 0), 0);
       this.el.deals.innerHTML = [
         tile('After fees at listing prices', money(total, currency),
-          'plain-skin listings on the selected markets · no custom prices or sticker value'),
-        tile('Items priced', `${number(priced.length)} / ${number(rows.length)}`, 'on the selected markets'),
-        tile('Usually best to sell on', top ? esc(top[0]) : '—', top ? `pays most for ${number(top[1])} items` : 'needs 2+ markets per item'),
-        tile('Widest gap', widest ? `${widest.spread.toFixed(0)}%` : '—', widest ? esc(widest.market_hash_name) : 'between best and worst market'),
+          'plain-skin listings on the selected markets · no custom prices or sticker value',
+          "What your items would fetch if each sold on the selected market that pays most, after that market's fees - "
+            + 'at plain-skin listing prices, so no custom prices or sticker value.'),
+        pricedTile,
+        tile('Usually best to sell on', top ? esc(top[0]) : '—', top ? `pays most for ${number(top[1])} items` : 'needs 2+ markets per item',
+          `The market that pays most, after fees, for the most items.\n${twoPlus}`),
+        tile('Widest gap', widest ? `${widest.spread.toFixed(0)}%` : '—', widest ? esc(widest.market_hash_name) : 'between best and worst market',
+          "The item whose after-fee price differs most between markets: how much more its best market pays than its worst."),
       ].join('');
       return;
     }
@@ -240,11 +245,15 @@ export class MarketsView {
     const totalSaving = cheaper.reduce((sum, r) => sum + r.saving * r.quantity, 0);
     const steamSelected = markets.some((m) => m.key === 'steam');
     this.el.deals.innerHTML = [
-      tile('Items priced', `${number(priced.length)} / ${number(rows.length)}`, 'on the selected markets'),
+      pricedTile,
       tile('Cheaper than Steam', steamSelected ? number(cheaper.length) : '—',
-        steamSelected ? `could be bought for ${money(totalSaving, currency)} less` : 'select Steam Market to compare'),
-      tile('Usually cheapest', top ? esc(top[0]) : '—', top ? `cheapest on ${number(top[1])} items` : 'needs 2+ markets per item'),
-      tile('Widest spread', widest ? `${widest.spread.toFixed(0)}%` : '—', widest ? esc(widest.market_hash_name) : 'between cheapest and dearest market'),
+        steamSelected ? `could be bought for ${money(totalSaving, currency)} less` : 'select Steam Market to compare',
+        'How many items are cheaper on another selected market than on the Steam Market, and how much less they would all '
+          + 'cost there (as many of each as you have). Needs Steam Market selected.'),
+      tile('Usually cheapest', top ? esc(top[0]) : '—', top ? `cheapest on ${number(top[1])} items` : 'needs 2+ markets per item',
+        `The market that's cheapest for the most items.\n${twoPlus}`),
+      tile('Widest spread', widest ? `${widest.spread.toFixed(0)}%` : '—', widest ? esc(widest.market_hash_name) : 'between cheapest and dearest market',
+        'The item whose price differs most between markets: how much dearer its dearest market is than its cheapest.'),
     ].join('');
   }
 

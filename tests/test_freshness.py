@@ -32,6 +32,13 @@ def item(client, name):
 
 
 # --------------------------------------------------------------------------- out-of-date prices
+def test_the_status_says_how_old_prices_get_before_the_dashboard_refreshes_them(client, monkeypatch):
+    # (the status line's details say when the next refresh is due from it)
+    assert client.get("/api/status").get_json()["price_hours"] == Config.PRICE_TTL_HOURS
+    monkeypatch.setattr(Config, "PRICE_TTL_HOURS", 6.0)
+    assert client.get("/api/status").get_json()["price_hours"] == 6.0
+
+
 def test_an_out_of_date_price_doesnt_set_the_value(client):
     client.post("/api/items", json={"market_hash_name": "Recoil Case", "quantity": 10}, headers=HEADERS)
     priced("Recoil Case", "csfloat", 2.0, ago(days=9))           # CSFloat last got to it 9 days ago

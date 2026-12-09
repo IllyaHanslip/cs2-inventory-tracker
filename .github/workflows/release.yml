@@ -20,6 +20,14 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements*.txt
+      - name: The tag matches the app's version
+        # The app compares its own version (backend/version.py) with the newest release to say a new
+        # one is out - so a release must be built from the version it says it is.
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path backend/version.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} doesn't match backend/version.py ($version)" }
       - name: Install dependencies
         run: pip install -r requirements-build.txt
       - name: Build the app

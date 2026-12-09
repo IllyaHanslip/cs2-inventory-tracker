@@ -252,13 +252,13 @@ def test_a_marker_caught_mid_rewrite_keeps_what_it_said(app):
 def test_the_weekly_summary_goes_out_once_a_week(app):
     from datetime import date
 
-    assert jobs.weekly_due(date(2026, 11, 26)) is False             # the very first: waits for Sunday
+    assert jobs.weekly_due(date(2026, 11, 26)) is False             # the very first: waits for Monday
     assert settings.get("last_weekly_summary") == "2026-11-26"
-    assert jobs.weekly_due(date(2026, 11, 28)) is False             # Saturday
-    assert jobs.weekly_due(date(2026, 11, 29)) is True              # Sunday
-    settings.set_value("last_weekly_summary", "2026-11-29")
-    assert jobs.weekly_due(date(2026, 11, 30)) is False             # sent on Sunday: not again on Monday
-    assert jobs.weekly_due(date(2026, 12, 7)) is True               # the PC was off on Sunday 6 Dec: Monday then
+    assert jobs.weekly_due(date(2026, 11, 29)) is False             # Sunday
+    assert jobs.weekly_due(date(2026, 11, 30)) is True              # Monday: the week before
+    settings.set_value("last_weekly_summary", "2026-11-30")
+    assert jobs.weekly_due(date(2026, 12, 1)) is False              # sent on Monday: not again on Tuesday
+    assert jobs.weekly_due(date(2026, 12, 8)) is True               # the PC was off on Monday 7 Dec: Tuesday then
 
 
 def test_the_weekly_summary_follows_a_complete_update(clock, monkeypatch, toasts):
